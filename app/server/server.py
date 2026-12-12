@@ -1,0 +1,170 @@
+from contextlib import closing
+import http.client
+import json
+import mimetypes
+import os
+import re
+import signal
+import socket
+import sqlite3
+import uuid
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from socketserver import UnixStreamServer
+
+from engine import directory, execute, name_valid, preview
+
+APP = Path(__file__).resolve().parents[1]
+PREFIX = '/app/BatchRename'
+
+
+def check_acl(uid, paths):
+    result = {}
+    for i in range(0, len(paths), 200):
+        data = dict(reqId=uuid.uuid4().hex, req='trim.file.checkUserACL',
+                    appName='BatchRename', data=dict(uid=uid, path=paths[i:i + 200]))
+        with closing(http.client.HTTPConnection('localhost')) as conn:
+            conn.sock = socket.socket(socket.AF_UNIX)
+            conn.sock.settimeout(5)
+            conn.sock.connect('/var/run/trim_open_gateway_apiscope.socket')
+            conn.request('POST', '/api/v1/trimapp', json.dumps(data), {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + os.environ['TRIM_API_TOKEN']})
+            response = json.load(conn.getresponse())
+            if response.get('code') != 0:
+                raise PermissionError
+            result.update((item['path'], item) for item in response['data'])
+    return result
+
+
+def database(path):
+    db = sqlite3.connect(path)
+    with db:
+        db.execute('''CREATE TABLE IF NOT EXISTS history(
+            id INTEGER PRIMARY KEY, uid INTEGER, stamp REAL, root TEXT, changes TEXT, status TEXT)''')
+        db.execute("UPDATE history SET status='需人工检查' WHERE status IN ('执行中','撤回中')")
+    return db
+
+
+def dispatch(db, uid, action, data, acl):
+    roots = [os.path.normpath(p) for p in os.getenv('TRIM_DATA_ACCESSIBLE_PATHS', '').split(':')
+             if p.startswith('/') and os.path.normpath(p) != '/']
+    if action == 'roots':
+        rights = acl(roots)
+        return [p for p in roots if rights.get(p, {}).get('readable')]
+    if action == 'history':
+        return [dict(id=i, stamp=t, root=p, changes=json.loads(c), status=s)
+                for i, t, p, c, s in db.execute(
+                    'SELECT id,stamp,root,changes,status FROM history WHERE uid=? ORDER BY id DESC LIMIT 20 OFFSET ?',
+                    (uid, max(0, int(data.get('offset', 0)))))]
+    if action == 'undo':
+        if type(data.get('id')) is not int or data['id'] <= 0:
+            raise ValueError('无效的批次')
+        record = db.execute("SELECT root,changes FROM history WHERE id=? AND uid=? AND status='已完成'",
+                            (data['id'], uid)).fetchone()
+        if not record:
+            raise ValueError('该记录不可撤回')
+        path, changes = record
+    else:
+        path = data['path']
+    if not any(path == root or path.startswith(root + '/') for root in roots) or os.path.normpath(path) != path:
+        raise PermissionError
+    if not acl([path]).get(path, {}).get('readable'):
+        raise PermissionError
+    if action == 'undo':
+        return execute(db, uid, path, json.loads(changes), acl, data['id'])
+    if action == 'folders':
+        with directory(path) as fd:
+            with os.scandir(fd) as entries:
+                folders = sorted(os.path.join(path, e.name) for e in entries
+                                 if e.is_dir(follow_symlinks=False) and name_valid(e.name))
+        rights = acl(folders)
+        return [p for p in folders if rights.get(p, {}).get('readable')]
+    if action not in ('preview', 'apply'):
+        raise ValueError('未知请求')
+    signal.alarm(20)
+    try:
+        result = preview(path, data['options'], acl)
+    finally:
+        signal.alarm(0)
+    if action == 'preview':
+        for row in result['rows']:
+            del row['identity']
+        return result
+    rows = [r for r in result['rows'] if r['active']]
+    if not rows or any(r['error'] for r in rows) or data['digest'] != result['digest']:
+        raise ValueError('预览已变化或存在冲突，请刷新后重试')
+    return execute(db, uid, path, rows, acl)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10
+
+    def address_string(self):
+        return 'gateway'
+
+    def respond(self, data, status=200, mime='application/json'):
+        content = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', mime + '; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self):
+        route = self.path.split('?')[0]
+        for name in ('index.html', 'style.css', 'app.js', 'logo.png'):
+            if route == PREFIX + '/' + name or (name == 'index.html' and route in (PREFIX, PREFIX + '/')):
+                return self.respond((APP / 'www' / name).read_bytes(), mime=mimetypes.guess_type(name)[0])
+        self.send_error(404)
+
+    def do_POST(self):
+        uid = self.headers.get('X-Trim-Userid', '')
+        if not uid.isdecimal() or self.headers.get('X-BatchRename') != '1' or not self.path.startswith(PREFIX + '/api/'):
+            return self.respond(dict(error='需要通过飞牛网关登录'), 403)
+        try:
+            size = int(self.headers['Content-Length'])
+            if not 0 < size <= 8388608:
+                raise ValueError('请求过大')
+            data = json.loads(self.rfile.read(size))
+            user = int(uid)
+            result = dispatch(self.server.db, user, self.path.split('/')[-1], data,
+                              lambda paths: check_acl(user, paths))
+        except PermissionError:
+            return self.respond(dict(error='权限不足，请检查用户权限和应用目录授权'), 403)
+        except FileExistsError:
+            return self.respond(dict(error='目标已存在，已停止操作'), 409)
+        except TimeoutError:
+            return self.respond(dict(error='超时，请缩小范围或简化正则表达式'), 408)
+        except (ValueError, re.error) as exc:
+            return self.respond(dict(error=str(exc)), 400)
+        except OSError:
+            return self.respond(dict(error='文件访问失败，请检查目录、文件状态与系统接口'), 409)
+        except Exception as exc:
+            self.log_error('%s', type(exc).__name__)
+            return self.respond(dict(error='请求失败，请检查参数与应用日志'), 500)
+        self.respond(result)
+
+
+def timeout(*_):
+    raise TimeoutError
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGALRM, timeout)
+    # Serialize requests so verification and mutation cannot interleave.
+    with UnixStreamServer(str(APP / 'app.sock'), Handler) as server:
+        server.db = database(Path(os.environ['TRIM_PKGVAR']) / 'history.db')
+        os.chmod(APP / 'app.sock', 0o666)
+        # Finish the current batch before honoring a normal stop request.
+        stopping = False
+
+        def stop(*_):
+            global stopping
+            stopping = True
+
+        signal.signal(signal.SIGTERM, stop)
+        server.timeout = 0.3
+        while not stopping:
+            server.handle_request()

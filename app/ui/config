@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "BatchRename.Application": {
+      "title": "批量重命名",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/BatchRename",
+      "gatewaySocket": "app.sock",
+      "url": "/app/BatchRename/",
+      "allUsers": true
+    }
+  }
+}

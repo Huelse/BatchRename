@@ -1,0 +1,13 @@
+appname = BatchRename
+version = 1.0.0
+display_name = 批量重命名
+desc = 搜索替换文件及文件夹名称，支持正则、实时预览、历史与撤回。
+platform = all
+source = thirdparty
+maintainer = BatchRename
+desktop_uidir = ui
+desktop_applaunchname = BatchRename.Application
+install_dep_apps = python312
+os_min_version = 1.2.0401
+ctl_stop = true
+disable_authorization_path = false

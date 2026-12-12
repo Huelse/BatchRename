@@ -1,0 +1,218 @@
+const $ = id => document.getElementById(id)
+const form = $('rules'), modal = document.querySelector('dialog'), content = $('content')
+const icons = {
+  folder:'M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7zm0 2h20',
+  file:'M5 2h9l5 5v15H5z M14 2v6h5M9 13h6M9 17h4',
+  down:'M6 9l6 6 6-6', arrow:'M4 12h16m-6-6 6 6-6 6',
+  refresh:'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
+  history:'M3 11a9 9 0 1 1 1 6M3 5v6h6m3-4v6l4 2',
+  undo:'M9 5l-6 6 6 6M4 11h10q7 0 7 8'
+}
+function icon(name) {
+  const i = document.createElement('i')
+  i.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>'
+  return i
+}
+document.querySelectorAll('[data-icon]').forEach(i => i.replaceWith(icon(i.dataset.icon)))
+function add(parent, tag, text = '') {
+  const node = document.createElement(tag)
+  node.textContent = text
+  parent.append(node)
+  return node
+}
+async function api(action, data = {}) {
+  const res = await fetch('api/' + action, {
+    method:'POST', headers:{'Content-Type':'application/json','X-BatchRename':'1'},
+    body:JSON.stringify(data)
+  })
+  const result = await res.json()
+  if (!res.ok) throw Error(result.error)
+  return result
+}
+let path = '', format = '', changed = false, busy = false, last, snapshot
+let version = 0, timer, toastTimer, excluded = new Set(), rows = []
+function warn(message = '') {
+  $('warning').hidden = !message
+  $('warning').textContent = message
+}
+function toast(message) {
+  $('toast').hidden = false
+  $('toast').textContent = message
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => $('toast').hidden = true, 3500)
+}
+function options() {
+  const f = form.elements
+  return {search:f.search.value, replace:f.replace.value, regex:f.regex.checked,
+    sensitive:f.sensitive.checked, first:!f.all.checked, scope:f.scope.value,
+    type:f.type.value, recursive:f.recursive.checked, number:f.number.checked,
+    case:format, excluded:[...excluded]}
+}
+function visible() { return rows.filter(r => !changed || r.new !== r.name) }
+function render() {
+  const list = visible(), active = rows.filter(r => r.active)
+  const errors = active.filter(r => r.error)
+  const selected = list.filter(r => r.selected).length
+  $('select').checked = selected > 0 && selected === list.length
+  $('select').indeterminate = selected > 0 && selected < list.length
+  $('select').disabled = !list.length
+  $('total').textContent = rows.length
+  $('stats').textContent = '已选择 ' + rows.filter(r => r.selected).length + ' 项 · 将重命名 ' + active.length + ' 项'
+  $('apply').disabled = busy || !snapshot || !!errors.length || !active.length
+  $('undo').hidden = !last
+  $('empty').hidden = !!list.length
+  $('empty').querySelector('h2').textContent = !path ? '选择要重命名的目录' : rows.length ? '暂无名称变化' : '没有可显示的项目'
+  $('empty').querySelector('p').textContent = path ? '请检查目录、筛选范围或搜索规则' : '选择后即可在这里预览名称变化'
+  $('open').hidden = !!path
+  if (errors.length) warn(errors.length + ' 项无法重命名，请调整规则或取消勾选标红项。')
+  const body = document.querySelector('tbody')
+  const fragment = document.createDocumentFragment()
+  for (const row of list) {
+    const tr = add(fragment,'tr')
+    tr.className = row.error ? 'bad' : row.active ? '' : 'dim'
+    const box = add(add(tr,'td'),'input')
+    box.type = 'checkbox'
+    box.setAttribute('aria-label', row.path)
+    box.checked = row.selected
+    box.onchange = () => selectRows([row],box.checked)
+    const before = add(tr,'td')
+    before.className = row.folder ? 'folder' : ''
+    before.append(icon(row.folder ? 'folder' : 'file'),row.name)
+    const parent = row.path.slice(path.length+1,-row.name.length)
+    if (parent) add(before,'small',parent)
+    const arrow = add(tr,'td')
+    if (row.active) arrow.append(icon('arrow'))
+    const after = add(tr,'td',row.active ? row.new : '—')
+    if (row.error) add(after,'small',row.error)
+  }
+  body.replaceChildren(fragment)
+}
+function selectRows(list, checked) {
+  list.forEach(r => checked ? excluded.delete(r.path) : excluded.add(r.path))
+  refresh(0)
+}
+function refresh(delay = 180) {
+  const current = ++version
+  clearTimeout(timer)
+  snapshot = null
+  $('apply').disabled = true
+  $('hint').hidden = !form.elements.regex.checked
+  document.querySelectorAll('[data-case]').forEach(b => b.setAttribute('aria-pressed',b.dataset.case === format))
+  if (!path || busy) return
+  $('stats').textContent = '正在预览…'
+  timer = setTimeout(async () => {
+    const request = {path,options:options()}
+    try {
+      const result = await api('preview', request)
+      if (current !== version) return
+      snapshot = {...request,digest:result.digest}
+      rows = result.rows
+      warn()
+      render()
+    } catch(e) {
+      if (current !== version) return
+      rows = []
+      render()
+      warn(e.message)
+    }
+  }, delay)
+}
+form.oninput = () => refresh()
+form.onsubmit = e => e.preventDefault()
+document.querySelectorAll('[data-case]').forEach(b => b.onclick = () => {
+  format = format === b.dataset.case ? '' : b.dataset.case
+  refresh()
+})
+$('reset').onclick = () => {form.reset(); format = ''; excluded.clear(); refresh(0)}
+$('select').onchange = () => selectRows(visible(),$('select').checked)
+$('all').onclick = $('changed').onclick = e => {
+  changed = e.currentTarget.id === 'changed'
+  $('all').setAttribute('aria-pressed',!changed)
+  $('changed').setAttribute('aria-pressed',changed)
+  render()
+}
+$('refresh').onclick = () => refresh(0)
+function dialog(title) {
+  $('title').textContent = title
+  content.replaceChildren()
+  if (!modal.open) modal.showModal()
+}
+$('close').onclick = () => modal.close()
+async function browse(stack = []) {
+  const here = stack.at(-1)
+  dialog(here || '选择授权目录')
+  content.textContent = '正在读取…'
+  try {
+    const dirs = here ? await api('folders',{path:here}) : await api('roots')
+    content.replaceChildren()
+    if (here) add(content,'button','‹  返回上一级').onclick = () => browse(stack.slice(0,-1))
+    for (const dir of dirs) {
+      const button = add(content,'button',here ? dir.split('/').pop() : dir)
+      button.prepend(icon('folder'))
+      button.onclick = () => browse([...stack,dir])
+    }
+    if (!dirs.length) add(content,'p',here ? '没有可进入的子目录' : '暂无可读目录，请管理员在应用中心为批量重命名授权目录，检查用户权限并重启应用。')
+    if (here) {
+      const use = add(content,'button','使用此目录')
+      use.className = 'primary'
+      use.onclick = () => {
+        path = here
+        $('path').textContent = $('path').title = path
+        excluded.clear()
+        rows = []
+        snapshot = null
+        modal.close()
+        render()
+        refresh(0)
+      }
+    }
+  } catch(e) {content.textContent = e.message}
+}
+$('choose').onclick = $('open').onclick = () => browse()
+async function mutate(action, request) {
+  if (busy || !request) return
+  modal.close()
+  busy = true
+  document.querySelector('main').inert = document.querySelector('header').inert = true
+  $('stats').textContent = '正在处理…'
+  try {
+    const result = await api(action, request)
+    last = action === 'apply' ? result.id : null
+    toast((last ? '已重命名 ' : '已撤回 ') + result.count + ' 项')
+    excluded.clear()
+    if (last) {form.reset(); format = ''}
+  } catch(e) {toast(e.message)}
+  finally {
+    busy = false
+    document.querySelector('main').inert = document.querySelector('header').inert = false
+    refresh(0)
+  }
+}
+$('apply').onclick = () => mutate('apply',snapshot)
+function undo(id) {
+  if (confirm('确定撤回此批次？文件被修改或原名称已占用时将停止。')) mutate('undo',{id})
+}
+$('undo').onclick = () => undo(last)
+async function historyPage(offset = 0) {
+  dialog('历史记录')
+  try {
+    const records = await api('history',{offset})
+    if (offset) add(content,'button','上一页').onclick = () => historyPage(offset-20)
+    if (!records.length) add(content,'p','暂无更多记录')
+    for (const record of records) {
+      const detail = add(content,'details')
+      const summary = add(detail,'summary',new Date(record.stamp*1000).toLocaleString()+' · '+record.changes.length+' 项 · '+record.status)
+      summary.prepend(icon('down'))
+      add(detail,'small',record.root)
+      for (const row of record.changes) {
+        const item = add(detail,'p',row.path.slice(record.root.length+1)+' → '+row.new)
+        if (record.status === '需人工检查') add(item,'small','临时名称 '+row.temporary)
+      }
+      if (record.status === '已完成') add(detail,'button','撤回该批次').onclick = () => undo(record.id)
+    }
+    if (records.length === 20) add(content,'button','下一页').onclick = () => historyPage(offset+20)
+  } catch(e) {content.textContent = e.message}
+}
+$('history').onclick = () => historyPage()
+render()
+refresh()
