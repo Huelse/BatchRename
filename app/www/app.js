@@ -243,7 +243,69 @@ async function chooseDirectory() {
     document.querySelector('main').inert = document.querySelector('header').inert = false
   }
 }
-$('choose').onclick = $('open').onclick = chooseDirectory
+let menuVersion = 0
+function closeMenus() {
+  menuVersion++
+  $('directories').hidden = $('searchList').hidden = true
+  for (const id of ['choose','recentSearch']) $(id).setAttribute('aria-expanded',false)
+}
+function reuse(kind, value) {
+  closeMenus()
+  if (kind === 'directory') return useDirectory(value)
+  modal.close()
+  $('searchText').value = value
+  $('searchText').focus()
+  refresh(0)
+}
+async function toggleMenu(kind) {
+  const directory = kind === 'directory'
+  const menu = directory ? $('directories') : $('searchList')
+  const list = directory ? $('directoryList') : menu
+  const trigger = directory ? $('choose') : $('recentSearch')
+  const opening = menu.hidden
+  closeMenus()
+  if (!opening) return
+  const current = menuVersion
+  menu.hidden = false
+  trigger.setAttribute('aria-expanded',true)
+  list.textContent = '正在读取…'
+  try {
+    const records = await api('history',{kind})
+    if (current !== menuVersion) return
+    list.replaceChildren()
+    if (!records.length) {
+      add(list,'small',directory ? '暂无最近应用的目录' : '暂无最近搜索')
+      return
+    }
+    add(list,'small',directory ? '最近应用的目录' : '最近搜索')
+    for (const {value} of records.slice(0,10)) {
+      const button = add(list,'button',value)
+      button.type = 'button'
+      button.onclick = () => reuse(kind,value)
+    }
+  } catch(e) {if (current === menuVersion) list.textContent = e.message}
+}
+$('choose').onclick = () => toggleMenu('directory')
+$('open').onclick = $('authorize').onclick = () => {closeMenus(); chooseDirectory()}
+$('recentSearch').onclick = () => toggleMenu('search')
+$('searchText').oninput = closeMenus
+for (const event of ['pointerdown','focusin']) {
+  document.addEventListener(event,e => {
+    if (!e.target.closest('.dropdown:has(.menu:not([hidden]))')) closeMenus()
+  })
+}
+document.addEventListener('keydown',e => {
+  if (e.key === 'Escape' && !modal.open) {
+    if (!$('directories').hidden) $('choose').focus()
+    if (!$('searchList').hidden) $('searchText').focus()
+    closeMenus()
+  }
+  if (e.key === 'ArrowDown' && e.target === $('searchText') && $('searchList').hidden) {
+    e.preventDefault()
+    toggleMenu('search')
+  }
+})
+
 
 async function mutate(action, request) {
   if (busy || !request) return
@@ -269,26 +331,99 @@ function undo(id) {
   if (confirm('确定撤回此批次？文件被修改或原名称已占用时将停止。')) mutate('undo',{id})
 }
 $('undo').onclick = () => undo(last)
-async function historyPage(offset = 0) {
-  dialog('历史记录')
-  try {
-    const records = await api('history',{offset})
-    if (offset) add(content,'button','上一页').onclick = () => historyPage(offset-20)
-    if (!records.length) add(content,'p','暂无更多记录')
-    for (const record of records) {
-      const detail = add(content,'details')
-      const summary = add(detail,'summary',new Date(record.stamp*1000).toLocaleString()+' · '+record.changes.length+' 项 · '+record.status)
-      summary.prepend(icon('down'))
-      add(detail,'small',record.root)
-      for (const row of record.changes) {
-        const item = add(detail,'p',row.path.slice(record.root.length+1)+' → '+row.new)
-        if (record.status === '需人工检查') add(item,'small','临时名称 '+row.temporary)
-      }
-      if (record.status === '已完成') add(detail,'button','撤回该批次').onclick = () => undo(record.id)
-    }
-    if (records.length === 20) add(content,'button','下一页').onclick = () => historyPage(offset+20)
-  } catch(e) {content.textContent = e.message}
+let historyKind, historyVersion = 0, filterTimer
+const placeholders = {rename:'搜索目录、原名称、新名称或状态', directory:'搜索目录路径', search:'搜索历史内容'}
+function switchHistory(kind) {
+  historyKind = kind
+  for (const button of document.querySelectorAll('[data-kind]')) {
+    button.setAttribute('aria-pressed',button.dataset.kind === kind)
+  }
+  $('filter').value = ''
+  $('filter').placeholder = placeholders[kind]
+  historyPage()
 }
-$('history').onclick = () => historyPage()
+function historyRow(record, kind, offset) {
+  const row = add(content,'div')
+  row.className = 'history-row'
+  const time = new Date(record.stamp*1000).toLocaleString()
+  const actions = add(row,'div')
+  actions.className = 'actions'
+  if (kind === 'rename') {
+    const detail = add(row,'details')
+    const summary = add(detail,'summary',time+' · '+record.changes.length+' 项 · '+record.status)
+    summary.prepend(icon('down'))
+    add(detail,'small',record.root)
+    for (const change of record.changes) {
+      const item = add(detail,'p',change.path.slice(record.root.length+1)+' → '+change.new)
+      if (record.status === '需人工检查') add(item,'small','临时名称 '+change.temporary)
+    }
+    if (record.status === '已完成') {
+      const button = add(actions,'button','撤回该批次')
+      button.prepend(icon('undo'))
+      button.onclick = () => undo(record.id)
+    }
+  } else {
+    const button = add(row,'button',record.value)
+    button.className = 'reuse'
+    button.title = kind === 'directory' ? '使用此目录' : '使用此搜索内容'
+    button.onclick = () => reuse(kind,record.value)
+    add(row,'small',time)
+  }
+  const remove = add(actions,'button','删除')
+  remove.className = 'link danger'
+  remove.onclick = async () => {
+    if (!confirm(kind === 'rename' ? '删除此批次记录？文件名保持不变，删除后无法再撤回或查看明细。' : '删除这条历史记录？')) return
+    const current = historyVersion
+    remove.disabled = true
+    try {
+      await api('delete-history',{kind,id:record.id})
+      if (kind === 'rename' && last === record.id) {
+        last = null
+        $('undo').hidden = true
+      }
+      if (current === historyVersion) historyPage(offset)
+    } catch(e) {
+      remove.disabled = false
+      alert(e.message)
+    }
+  }
+}
+async function historyPage(offset = 0) {
+  clearTimeout(filterTimer)
+  const current = ++historyVersion, kind = historyKind
+  content.textContent = '正在读取…'
+  try {
+    const query = $('filter').value
+    const {records,more} = await api('history',{kind,offset,query,paged:true})
+    if (current !== historyVersion) return
+    content.replaceChildren()
+    content.scrollTop = 0
+    if (!records.length && offset) return historyPage(offset-20)
+    if (!records.length) add(content,'p',query ? '没有匹配的记录' : '暂无记录')
+    for (const record of records) historyRow(record,kind,offset)
+    const pages = add(content,'div')
+    pages.className = 'line'
+    if (offset) add(pages,'button','上一页').onclick = () => historyPage(offset-20)
+    if (more) add(pages,'button','下一页').onclick = () => historyPage(offset+20)
+  } catch(e) {if (current === historyVersion) content.textContent = e.message}
+}
+$('filter').oninput = () => {
+  historyVersion++
+  clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => historyPage(),180)
+}
+document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => switchHistory(b.dataset.kind))
+$('history').onclick = () => {
+  dialog('历史记录')
+  modal.classList.add('history')
+  $('historyTools').hidden = false
+  switchHistory('rename')
+}
+modal.onclose = () => {
+  historyVersion++
+  clearTimeout(filterTimer)
+  modal.classList.remove('history')
+  $('historyTools').hidden = true
+}
 render()
 refresh()

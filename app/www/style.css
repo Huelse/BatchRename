@@ -64,7 +64,31 @@ dialog::backdrop{background:#18253b55}
 #content{max-height:65vh;overflow:auto;margin-top:12px;overflow-wrap:anywhere}
 #content>button,summary{width:100%;justify-content:start;border:none;white-space:normal;cursor:pointer;padding:12px;text-align:left}
 #content .primary{justify-content:center;margin-top:12px}
-details{border-bottom:1px solid var(--line);padding:8px}
+.dropdown{position:relative}
+#choose{width:100%;justify-content:start}
+.search-field label{margin-bottom:0}
+#searchText{padding-right:38px}
+#recentSearch{position:absolute;right:1px;bottom:2px;background:transparent;border:none;min-height:32px;padding:6px 9px}
+.menu{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3;max-height:40vh;overflow:auto;padding:5px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 8px 24px #12233824}
+.menu button,.reuse{width:100%;border:none;justify-content:start;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 10px;height:auto}
+.menu small{padding:4px 10px}
+#authorize{position:sticky;bottom:0;color:var(--blue);border-top:1px solid var(--line)}
+dialog.history[open]{display:flex;flex-direction:column;width:min(760px,94vw);height:min(600px,82dvh)}
+#historyTools{margin:12px 0;flex-wrap:wrap}
+#filter{margin:0;flex:1 1 250px}
+.history #content{margin:0;max-height:none;flex:1;border-top:1px solid var(--line)}
+.history-row{border-bottom:1px solid var(--line);padding:10px 4px;display:flow-root}
+.actions{display:flex;align-items:center;gap:4px;float:right;margin-left:8px}
+.actions button{padding:5px 9px}
+.danger{color:var(--danger)}
+.history-row summary,.reuse{width:auto;min-height:36px;padding:7px 8px}
+details:not([open]) summary i{transform:rotate(-90deg)}
+.history-row small,details p{margin:6px 8px}
+.history #content>.line{margin-top:12px}
+@media(max-width:560px){
+.actions{float:none;justify-content:end}
+#historyTools button{padding-inline:8px}
+}
 details p{white-space:pre-wrap}
 #toast{position:fixed;bottom:75px;left:50%;transform:translateX(-50%);padding:11px 20px;border-radius:8px;background:#21334a;color:white;z-index:2}
 [hidden]{display:none!important}

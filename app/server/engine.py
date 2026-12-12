@@ -167,15 +167,16 @@ def move(fd, src, dst, expected):
         raise OSError(err, os.strerror(err))
 
 
-def execute(db, uid, root, rows, acl, undo_id=None):
+def execute(db, uid, root, rows, acl, undo_id=None, search=None):
     # Children move before their parents. Undo restores parents first.
     if undo_id is None:
         rows = sorted(rows, key=lambda r: (-r['path'].count('/'), os.path.dirname(r['path'])))
         for row in rows:
             row['temporary'] = '.batchrename-' + uuid.uuid4().hex
+        stamp = time.time()
         with db:
             cursor = db.execute('INSERT INTO history VALUES(NULL,?,?,?,?,?)',
-                                (uid, time.time(), root, json.dumps(rows), '执行中'))
+                                (uid, stamp, root, json.dumps(rows), '执行中'))
             batch = cursor.lastrowid
     else:
         batch = undo_id
@@ -221,4 +222,9 @@ def execute(db, uid, root, rows, acl, undo_id=None):
     finally:
         with db:
             db.execute('UPDATE history SET status=? WHERE id=?', (status, batch))
+            if undo_id is None and status == '已完成':
+                for kind, value in [('directory', root), ('search', search)]:
+                    if value:
+                        db.execute('INSERT OR REPLACE INTO recent(uid,kind,value,stamp) VALUES(?,?,?,?)',
+                                   (uid, kind, value, stamp))
     return dict(id=batch, count=len(rows))

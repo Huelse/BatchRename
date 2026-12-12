@@ -6,14 +6,18 @@
 <title>批量重命名</title>
 <link rel="stylesheet" href="style.css">
 <header><img width="32" height="32" src="logo.png" alt=""><h1>批量重命名</h1>
-<button id="choose" class="path"><i data-icon="folder"></i><span id="path">选择授权目录</span><i data-icon="down"></i></button>
+<div class="path dropdown"><button id="choose" aria-expanded="false" aria-controls="directories"><i data-icon="folder"></i><span id="path">选择授权目录</span><i data-icon="down"></i></button>
+<div id="directories" class="menu" hidden><div id="directoryList"></div><button id="authorize"><i data-icon="folder"></i>选择授权目录…</button></div></div>
 <button id="refresh" title="刷新预览" aria-label="刷新预览"><i data-icon="refresh"></i></button>
 <button id="history"><i data-icon="history"></i>历史记录</button></header>
 <main>
 <aside>
 <div class="line"><h2>重命名规则</h2><button class="link" id="reset">重置</button></div>
 <form id="rules">
-<label>搜索内容<input type="text" name="search" placeholder="输入文本或正则表达式" autocomplete="off"></label>
+<div class="dropdown search-field"><label for="searchText">搜索内容</label>
+<input id="searchText" type="text" name="search" placeholder="输入文本或正则表达式" autocomplete="off">
+<button type="button" id="recentSearch" aria-label="最近搜索" aria-expanded="false" aria-controls="searchList"><i data-icon="down"></i></button>
+<div id="searchList" class="menu" hidden></div></div>
 <label>替换为<input type="text" name="replace" placeholder="留空以删除匹配内容" autocomplete="off"></label>
 <label><input type="checkbox" name="regex">使用正则表达式</label>
 <small id="hint" hidden>使用 Python 正则，$1、$2 引用捕获组，$$ 表示 $。</small>
@@ -45,7 +49,10 @@
 <footer><span id="stats" aria-live="polite"></span><button id="undo" hidden><i data-icon="undo"></i>撤回</button><button id="apply" class="primary" disabled>应用</button></footer>
 </section>
 </main>
-<dialog><div class="line"><h2 id="title"></h2><button id="close" aria-label="关闭">✕</button></div><div id="content"></div></dialog>
+<dialog><div class="line"><h2 id="title"></h2><button id="close" aria-label="关闭">✕</button></div><div class="line" id="historyTools" hidden>
+<div class="tabs"><button data-kind="rename">重命名</button><button data-kind="directory">目录</button><button data-kind="search">搜索内容</button></div>
+<input type="text" id="filter" aria-label="搜索历史记录" autocomplete="off">
+</div><div id="content"></div></dialog>
 <div role="status" id="toast" hidden></div>
 <script src="app.js"></script>
 </html>

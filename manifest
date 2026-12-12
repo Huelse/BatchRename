@@ -1,5 +1,5 @@
 appname = BatchRename
-version = 1.0.1
+version = 1.0.2
 display_name = 批量重命名
 desc = 搜索替换文件及文件夹名称，支持正则、实时预览、历史与撤回。
 platform = all

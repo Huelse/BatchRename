@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,60 @@ class BatchTests(unittest.TestCase):
     def apply(self, **options):
         result = self.call('preview', options=options)
         return self.call('apply', options=options, digest=result['digest'])['id']
+
+    def test_history_migration(self):
+        path = self.root/'legacy.db'
+        db = sqlite3.connect(path)
+        db.execute('CREATE TABLE history(id INTEGER PRIMARY KEY, uid INTEGER, stamp REAL, root TEXT, changes TEXT, status TEXT)')
+        db.executemany("INSERT INTO history VALUES(NULL,1,?,?,'[]',?)",
+                       [(1, '/a', '已完成'), (2, '/b', '已撤回'), (3, '/a', '已完成'), (4, '/c', '执行中')])
+        db.commit()
+        db.close()
+        db = server.database(path)
+        self.assertEqual(db.execute('SELECT value FROM recent ORDER BY id DESC').fetchall(), [('/a',), ('/b',)])
+        self.assertEqual(db.execute('SELECT status FROM history WHERE id=4').fetchone()[0], '需人工检查')
+        with db:
+            db.execute('DELETE FROM recent')
+        db.close()
+        db = server.database(path)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute('SELECT * FROM recent').fetchall(), [])
+
+    def test_history_delete_and_reuse(self):
+        (self.root/'old.txt').touch()
+        batch = self.apply(search='old', replace='新')
+        for query in ['OLD', '新', '已完成']:
+            self.assertEqual(self.call('history', query=query)[0]['id'], batch)
+        for kind in ['rename', 'directory', 'search']:
+            item = self.call('history', kind=kind)[0]
+            self.assertEqual(self.call('history', uid=2, kind=kind), [])
+            with self.assertRaises(ValueError):
+                self.call('delete-history', uid=2, kind=kind, id=item['id'])
+            self.call('delete-history', kind=kind, id=item['id'])
+            self.assertEqual(self.call('history', kind=kind), [])
+        self.assertTrue((self.root/'新.txt').exists())
+        self.assertGreater(self.apply(search='新', replace='old'), batch)
+        with self.assertRaises(ValueError):
+            self.call('undo', id=batch)
+        self.apply(search='old', replace='新')
+        self.apply(search='新', replace='old')
+        self.assertEqual([r['value'] for r in self.call('history', kind='search')], ['新', 'old'])
+        self.assertEqual(len(self.call('history', kind='directory')), 1)
+        self.assertEqual(self.call('history', kind='search', query='OL')[0]['value'], 'old')
+        self.apply(case='upper')
+        self.assertEqual(len(self.call('history', kind='search')), 2)
+
+    def test_history_pages(self):
+        (self.root/'a.txt').touch()
+        for i in range(21):
+            self.apply(search='a', replace='aa', first=True)
+        for query in ['', '.TXT']:
+            first = self.call('history', query=query, paged=True)
+            self.assertEqual(len(first['records']), 20)
+            self.assertTrue(first['more'])
+            second = self.call('history', query=query, paged=True, offset=20)
+            self.assertEqual([r['id'] for r in second['records']], [1])
+            self.assertFalse(second['more'])
 
     def test_rules(self):
         rename = engine.rule(dict(regex=True, search='(a)(b)', replace='$2-$1-$$', scope='base'))
