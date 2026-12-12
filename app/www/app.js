@@ -194,14 +194,22 @@ function useDirectory(folder) {
 
 const sdkReady = (async () => {
   const {TrimApp} = await import('./vendor/trim-web-app.js')
-  const sdk = new TrimApp()
+  const sdk = new TrimApp({appName:'BatchRename'})
   await sdk.ready()
   return sdk
 })()
+// SDK 0.7 probes the extension host for up to 5s. Keep the popup click
+// within the browser's user activation window by waiting before enabling it.
+for (const id of ['open','authorize']) $(id).disabled = true
+$('open').textContent = '正在连接飞牛…'
 const picker = Promise.race([
   sdkReady,
-  new Promise(resolve => setTimeout(() => resolve(null), 3000))
+  new Promise(resolve => setTimeout(() => resolve(null), 10000))
 ]).catch(() => null)
+picker.then(() => {
+  $('open').textContent = '选择目录'
+  for (const id of ['open','authorize']) $(id).disabled = false
+})
 
 const sidebarGroup = ['myFiles','otherShare','external','remote','favorites','team']
 function standalonePicker(sdk) {

@@ -10,8 +10,8 @@
   history.replaceState(null, '', location.pathname)
   try {
     const {TrimApp} = await import('./vendor/trim-web-app.js')
-    const sdk = new TrimApp()
-    await sdk.ready()
+    // Parsing the callback URL is synchronous and needs no host connection.
+    const sdk = new TrimApp({appName:'BatchRename'})
     const result = sdk.parseAppAuthCallback(url)
     if (!window.opener || window.opener.closed) throw Error()
     window.opener.postMessage({type:'BatchRename:auth', result}, location.origin)

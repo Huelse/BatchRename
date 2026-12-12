@@ -37,7 +37,7 @@
 
 ## 3. 实现与验证
 
-后端只使用 Python 标准库和 Linux 系统接口。前端位于 `app/www`，服务位于 `app/server`。服务只监听统一网关 Unix Socket，使用 `X-Trim-Userid` 区分用户。前端随包提供 `@trimjs/web-app` v0.4.2，宿主内调用 `pickUserFile`，独立浏览器通过 `openAppAuth` 和同源回调完成授权。SDK 不可用时，内置目录浏览器列出已有授权。
+后端只使用 Python 标准库和 Linux 系统接口。前端位于 `app/www`，服务位于 `app/server`。服务只监听统一网关 Unix Socket，使用 `X-Trim-Userid` 区分用户。前端随包提供 `@trimjs/web-app`（版本见 `package.json`），宿主内调用 `pickUserFile`，独立浏览器通过 `openAppAuth` 和同源回调完成授权。SDK 不可用时，内置目录浏览器列出已有授权。
 
 后端按当前 UID 调用 [用户个人授权接口](https://developer.fnnas.com/api/authorization/user-access/) 查询目录，并兼容管理员配置的 `TRIM_DATA_ACCESSIBLE_PATHS`。应用和撤回时均重新校验授权范围，再通过 [用户 ACL 接口](https://developer.fnnas.com/api/authorization/file-acl) 检查权限。历史按 UID 隔离，存放在 `TRIM_PKGVAR/history.db`。
 
@@ -52,3 +52,29 @@ fnpack build
 ```
 
 生成的本地测试包未经开发者签名。上架前还需在 fnOS 真机验证目录授权、不同用户的权限隔离、重启后撤回，并按[飞牛应用签名流程](https://developer.fnnas.com/docs/quick-started/app-signing)完成发布准备。
+
+## 4. 维护飞牛前端 SDK
+
+`app/www/vendor/trim-web-app.js` 随仓库和安装包分发。常规打包与 NAS 运行均无需安装 npm 依赖。仅在维护 SDK 时使用 Node.js 和 npm。
+
+升级到 npm 的 latest 版本并同步到前端：
+
+```sh
+npm run upgrade-sdk
+```
+
+指定版本时，先精确安装，再同步。以 0.7.0 为例：
+
+```sh
+npm install --ignore-scripts --save-dev --save-exact @trimjs/web-app@0.7.0
+npm run sync-sdk
+```
+
+从锁文件恢复依赖并检查仓库中的 SDK 是否一致：
+
+```sh
+npm ci --ignore-scripts
+npm run check-sdk
+```
+
+升级后验证目录授权、独立浏览器回调和文件管理器快捷入口，重新执行 `fnpack build`。将 `package.json`、`package-lock.json` 和生成的 `app/www/vendor/trim-web-app.js` 一起提交。
