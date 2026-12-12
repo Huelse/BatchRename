@@ -1,5 +1,4 @@
 from contextlib import closing
-from itertools import islice
 import http.client
 import json
 import mimetypes
@@ -7,16 +6,17 @@ import os
 import re
 import signal
 import socket
-import sqlite3
 import uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from socketserver import UnixStreamServer
 
+from history import HistoryKind, database, delete_history, get_batch, history_items
 from engine import directory, execute, name_valid, preview
 
 APP = Path(__file__).resolve().parents[1]
 PREFIX = '/app/BatchRename'
+HISTORY_KINDS = {kind.name.lower(): kind for kind in HistoryKind}
 
 
 def trim_api(method, **params):
@@ -66,52 +66,6 @@ def user_roots(uid):
     return roots
 
 
-def database(path):
-    db = sqlite3.connect(path)
-    with db:
-        db.execute('BEGIN')
-        if db.execute('PRAGMA user_version').fetchone()[0] == 0:
-            # Never reuse a deleted batch ID: another tab may still offer undo.
-            legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history'").fetchone()
-            if legacy:
-                db.execute('ALTER TABLE history RENAME TO old_history')
-            db.execute("""CREATE TABLE history(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, stamp REAL, root TEXT, changes TEXT, status TEXT)""")
-            db.execute("""CREATE TABLE recent(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, kind TEXT, value TEXT, stamp REAL,
-                UNIQUE(uid, kind, value))""")
-            if legacy:
-                db.execute('INSERT INTO history SELECT * FROM old_history ORDER BY id')
-                db.execute("""INSERT OR REPLACE INTO recent(uid,kind,value,stamp)
-                              SELECT uid,'directory',root,stamp FROM history
-                              WHERE status IN ('已完成','已撤回') ORDER BY id""")
-                db.execute('DROP TABLE old_history')
-            db.execute('PRAGMA user_version=1')
-        db.execute("UPDATE history SET status='需人工检查' WHERE status IN ('执行中','撤回中')")
-    return db
-
-
-def history_items(db, uid, kind, query, offset, limit):
-    if kind != 'rename':
-        records = db.execute("""SELECT id,value,stamp FROM recent WHERE uid=? AND kind=?
-                                AND instr(lower(value),lower(?)) ORDER BY id DESC LIMIT ? OFFSET ?""",
-                             (uid, kind, query, limit, offset))
-        return [dict(id=i, value=v, stamp=t) for i, v, t in records]
-
-    def batches():
-        sql = 'SELECT id,stamp,root,changes,status FROM history WHERE uid=? ORDER BY id DESC'
-        if not query:
-            sql += ' LIMIT ? OFFSET ?'
-        for i, t, p, c, status in db.execute(sql, (uid,) if query else (uid, limit, offset)):
-            changes = json.loads(c)
-            if query and query not in p.lower() and query not in status and not any(
-                    query in r['path'].lower() or query in r['new'].lower() for r in changes):
-                continue
-            yield dict(id=i, stamp=t, root=p, changes=changes, status=status)
-
-    return list(islice(batches(), offset, offset + limit)) if query else list(batches())
-
-
 def dispatch(db, uid, action, data, acl):
     roots = [os.path.normpath(p) for p in os.getenv('TRIM_DATA_ACCESSIBLE_PATHS', '').split(':')
              if p.startswith('/') and os.path.normpath(p) != '/']
@@ -124,32 +78,19 @@ def dispatch(db, uid, action, data, acl):
         rights = acl(roots)
         return [p for p in roots if rights.get(p, {}).get('readable')]
     if action in ('history', 'delete-history'):
-        kind = data.get('kind', 'rename')
-        if kind not in ('rename', 'directory', 'search'):
-            raise ValueError('无效的历史类型')
+        try:
+            kind = HISTORY_KINDS[data.get('kind', 'rename')]
+        except (KeyError, TypeError):
+            raise ValueError('无效的历史类型') from None
         if action == 'history':
             offset = max(0, int(data.get('offset', 0)))
             paged = data.get('paged', False)
-            items = history_items(db, uid, kind, data.get('query', '').lower(), offset, 21 if paged else 20)
+            items = history_items(db, uid, kind, data.get('query', ''), offset, 21 if paged else 20)
             return dict(records=items[:20], more=len(items) > 20) if paged else items
-        if type(data.get('id')) is not int:
-            raise ValueError('无效的记录')
-        with db:
-            if kind == 'rename':
-                deleted = db.execute('DELETE FROM history WHERE uid=? AND id=?', (uid, data['id']))
-            else:
-                deleted = db.execute('DELETE FROM recent WHERE uid=? AND kind=? AND id=?', (uid, kind, data['id']))
-            if not deleted.rowcount:
-                raise ValueError('记录不存在')
+        delete_history(db, uid, kind, data.get('id'))
         return {}
     if action == 'undo':
-        if type(data.get('id')) is not int or data['id'] <= 0:
-            raise ValueError('无效的批次')
-        record = db.execute("SELECT root,changes FROM history WHERE id=? AND uid=? AND status='已完成'",
-                            (data['id'], uid)).fetchone()
-        if not record:
-            raise ValueError('该记录不可撤回')
-        path, changes = record
+        path, changes = get_batch(db, uid, data.get('id'))
     else:
         path = data['path']
 
@@ -164,7 +105,7 @@ def dispatch(db, uid, action, data, acl):
     if not acl([path]).get(path, {}).get('readable'):
         raise PermissionError('当前用户没有该目录的读取权限')
     if action == 'undo':
-        return execute(db, uid, path, json.loads(changes), acl, data['id'])
+        return execute(db, uid, path, changes, acl, data['id'])
     if action == 'folders':
         with directory(path) as fd:
             with os.scandir(fd) as entries:

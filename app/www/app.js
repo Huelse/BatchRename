@@ -410,9 +410,9 @@ function historyRow(record, kind, offset) {
     add(detail,'small',record.root)
     for (const change of record.changes) {
       const item = add(detail,'p',change.path.slice(record.root.length+1)+' → '+change.new)
-      if (record.status === '需人工检查') add(item,'small','临时名称 '+change.temporary)
+      if (record.needsReview) add(item,'small','临时名称 '+change.temporary)
     }
-    if (record.status === '已完成') {
+    if (record.canUndo) {
       const button = add(actions,'button','撤回该批次')
       button.prepend(icon('undo'))
       button.onclick = () => undo(record.id)

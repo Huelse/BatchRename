@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app/server'))
 import engine
 import server
+from history import BatchStatus, HistoryKind
 
 
 class BatchTests(unittest.TestCase):
@@ -37,23 +38,42 @@ class BatchTests(unittest.TestCase):
         result = self.call('preview', options=options)
         return self.call('apply', options=options, digest=result['digest'])['id']
 
-    def test_history_migration(self):
-        path = self.root/'legacy.db'
-        db = sqlite3.connect(path)
-        db.execute('CREATE TABLE history(id INTEGER PRIMARY KEY, uid INTEGER, stamp REAL, root TEXT, changes TEXT, status TEXT)')
-        db.executemany("INSERT INTO history VALUES(NULL,1,?,?,'[]',?)",
-                       [(1, '/a', '已完成'), (2, '/b', '已撤回'), (3, '/a', '已完成'), (4, '/c', '执行中')])
-        db.commit()
-        db.close()
+    def test_history_restart(self):
+        path = self.root/'history.db'
         db = server.database(path)
-        self.assertEqual(db.execute('SELECT value FROM recent ORDER BY id DESC').fetchall(), [('/a',), ('/b',)])
-        self.assertEqual(db.execute('SELECT status FROM history WHERE id=4').fetchone()[0], '需人工检查')
         with db:
-            db.execute('DELETE FROM recent')
+            db.executemany("""INSERT INTO rename_batch(uid, stamp, root, changes, status)
+                              VALUES(1, 0, '/a', '[]', ?)""",
+                           [(BatchStatus.APPLYING,), (BatchStatus.UNDOING,), (BatchStatus.COMPLETED,)])
         db.close()
         db = server.database(path)
         self.addCleanup(db.close)
-        self.assertEqual(db.execute('SELECT * FROM recent').fetchall(), [])
+        records = server.dispatch(db, 1, 'history', {}, self.acl)
+        self.assertEqual([r['status'] for r in records], ['已完成', '需人工检查', '需人工检查'])
+        self.assertEqual([r['canUndo'] for r in records], [True, False, False])
+        self.assertEqual([r['needsReview'] for r in records], [False, True, True])
+
+    def test_history_enum_constraints(self):
+        (self.root/'a').touch()
+        self.apply(search='a', replace='b')
+        self.assertEqual(self.db.execute('SELECT status FROM rename_batch').fetchone(), (BatchStatus.COMPLETED,))
+        self.assertEqual(self.db.execute('SELECT kind FROM recent_item ORDER BY id').fetchall(),
+                         [(HistoryKind.DIRECTORY,), (HistoryKind.SEARCH,)])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute('UPDATE rename_batch SET status=99')
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute('UPDATE recent_item SET kind=?', (HistoryKind.RENAME,))
+        with self.assertRaises(ValueError):
+            self.call('history', kind='unknown')
+
+    def test_history_search_literals(self):
+        (self.root/'Straße_%').touch()
+        self.apply(search='Straße_%', replace='新名字')
+        for query in ['STRASSE', '_%', '新名字', '已完']:
+            self.assertEqual(len(self.call('history', query=query)), 1)
+        self.assertEqual(len(self.call('history', kind='search', query='STRASSE')), 1)
+        self.assertEqual(self.call('history', query='.batchrename-'), [])
+        self.assertEqual(self.call('history', query="' OR 1=1 --"), [])
 
     def test_history_delete_and_reuse(self):
         (self.root/'old.txt').touch()

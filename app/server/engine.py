@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
 
+from history import BatchStatus, remember, set_status, start_batch
+
 
 @contextmanager
 def directory(path):
@@ -174,18 +176,15 @@ def execute(db, uid, root, rows, acl, undo_id=None, search=None):
         for row in rows:
             row['temporary'] = '.batchrename-' + uuid.uuid4().hex
         stamp = time.time()
-        with db:
-            cursor = db.execute('INSERT INTO history VALUES(NULL,?,?,?,?,?)',
-                                (uid, stamp, root, json.dumps(rows), '执行中'))
-            batch = cursor.lastrowid
+        batch = start_batch(db, uid, stamp, root, rows)
     else:
         batch = undo_id
         with db:
-            db.execute("UPDATE history SET status='撤回中' WHERE id=?", (batch,))
+            set_status(db, uid, batch, BatchStatus.UNDOING)
         rows = list(reversed(rows))
 
     steps = []
-    status = '已撤回' if undo_id else '已完成'
+    status = BatchStatus.UNDONE if undo_id else BatchStatus.COMPLETED
     try:
         for parent, group in groupby(rows, key=lambda r: os.path.dirname(r['path'])):
             items = list(group)
@@ -209,22 +208,19 @@ def execute(db, uid, root, rows, acl, undo_id=None, search=None):
                     move(fd, tmp, dest, ident)
                     steps.append((parent, dest, tmp, ident))
     except Exception:
-        status = '已完成' if undo_id else '已回滚'
+        status = BatchStatus.COMPLETED if undo_id else BatchStatus.ROLLED_BACK
         for parent, src, dst, ident in reversed(steps):
             try:
                 with directory(parent) as fd:
                     move(fd, src, dst, ident)
             except Exception:
-                status = '需人工检查'
-        if status == '需人工检查':
+                status = BatchStatus.NEEDS_REVIEW
+        if status == BatchStatus.NEEDS_REVIEW:
             raise ValueError('回滚不完整，请检查历史及 .batchrename- 临时文件')
         raise
     finally:
         with db:
-            db.execute('UPDATE history SET status=? WHERE id=?', (status, batch))
-            if undo_id is None and status == '已完成':
-                for kind, value in [('directory', root), ('search', search)]:
-                    if value:
-                        db.execute('INSERT OR REPLACE INTO recent(uid,kind,value,stamp) VALUES(?,?,?,?)',
-                                   (uid, kind, value, stamp))
+            set_status(db, uid, batch, status)
+            if undo_id is None and status == BatchStatus.COMPLETED:
+                remember(db, uid, stamp, root, search)
     return dict(id=batch, count=len(rows))
