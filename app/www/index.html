@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <header><img width="32" height="32" src="logo.png" alt=""><h1>批量重命名</h1>
 <div class="path dropdown"><button id="choose" aria-expanded="false" aria-controls="directories"><i data-icon="folder"></i><span id="path">选择授权目录</span><i data-icon="down"></i></button>
+<button id="openCurrent" class="open-folder" title="在飞牛文件管理器中打开当前目录" aria-label="在飞牛文件管理器中打开当前目录" hidden><i data-icon="external"></i></button>
 <div id="directories" class="menu" hidden><div id="directoryList"></div><button id="authorize"><i data-icon="folder"></i>选择授权目录…</button></div></div>
 <button id="refresh" title="刷新预览" aria-label="刷新预览"><i data-icon="refresh"></i></button>
 <button id="history"><i data-icon="history"></i>历史记录</button></header>
@@ -43,7 +44,7 @@
 <div class="tabs"><button id="all" aria-pressed="true">全部项目</button><button id="changed" aria-pressed="false">仅看更改</button></div></div>
 <div id="warning" role="alert" hidden></div>
 <div class="scroll">
-<table><thead><tr><th><input id="select" aria-label="全选可见项" type="checkbox"></th><th>原名称</th><th></th><th>新名称</th></tr></thead><tbody></tbody></table>
+<table><thead><tr><th><input id="select" aria-label="全选可见项" type="checkbox"></th><th scope="col" aria-sort="none">原名称<button id="sortName" title="按原名称升序排列" aria-label="按原名称升序排列"><i data-icon="sort"></i></button></th><th></th><th>新名称</th></tr></thead><tbody></tbody></table>
 <div id="empty"><i data-icon="folder"></i><h2>选择要重命名的目录</h2><p>选择后即可在这里预览名称变化</p><button id="open" class="primary">选择目录</button></div>
 </div>
 <footer><span id="stats" aria-live="polite"></span><button id="undo" hidden><i data-icon="undo"></i>撤回</button><button id="apply" class="primary" disabled>应用</button></footer>

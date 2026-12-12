@@ -44,6 +44,9 @@ table{border-spacing:0;table-layout:fixed;width:100%;text-align:left}
 thead{position:sticky;top:0;background:var(--bg);color:var(--muted);z-index:1}
 th,td{padding:12px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 th{font-weight:500;font-size:13px}
+#sortName{display:inline-flex;vertical-align:middle;margin-left:4px;min-height:24px;width:24px;padding:3px;background:transparent;border:0}
+#sortName:hover,th[aria-sort]:not([aria-sort=none]) #sortName{color:var(--blue);background:var(--soft)}
+#sortName i{width:16px;height:16px}
 th:first-child,td:first-child{width:52px;text-align:center}
 th:nth-child(3){width:36px}
 td i{margin-right:8px}
@@ -71,6 +74,12 @@ dialog::backdrop{background:#18253b55}
 #recentSearch{position:absolute;right:1px;bottom:2px;background:transparent;border:none;min-height:32px;padding:6px 9px}
 .menu{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3;max-height:40vh;overflow:auto;padding:5px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 8px 24px #12233824}
 .menu button,.reuse{width:100%;border:none;justify-content:start;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 10px;height:auto}
+#choose:has(+ #openCurrent:not([hidden])) span{margin-right:34px}
+#openCurrent{position:absolute;top:3px;right:38px}
+.directory-row{display:flex;align-items:center;gap:4px}
+.directory-row button:first-child{min-width:0}
+.path .open-folder{flex:none;width:30px;height:30px;min-height:30px;padding:0;justify-content:center;border:none;background:transparent}
+.open-folder i{width:16px;height:16px}
 .menu small{padding:4px 10px}
 #authorize{position:sticky;bottom:0;color:var(--blue);border-top:1px solid var(--line)}
 dialog.history[open]{display:flex;flex-direction:column;width:min(760px,94vw);height:min(600px,82dvh)}

@@ -1,8 +1,10 @@
 const $ = id => document.getElementById(id)
 const form = $('rules'), modal = document.querySelector('dialog'), content = $('content')
 const icons = {
+  external:'M14 3h7v7M21 3L11 13M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
   folder:'M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7zm0 2h20',
   file:'M5 2h9l5 5v15H5z M14 2v6h5M9 13h6M9 17h4',
+  sort:'M6 9l6-6 6 6M6 15l6 6 6-6', up:'M6 15l6-6 6 6',
   down:'M6 9l6 6 6-6', arrow:'M4 12h16m-6-6 6 6-6 6',
   refresh:'M21 9a9 9 0 0 0-15.36-3.36L3 9m0-6v6h6M3 15a9 9 0 0 0 15.36 3.36L21 15m0 6v-6h-6',
   history:'M3 12a9 9 0 1 1 2.64 6.36M3 5v7h7M12 7v5l3 2',
@@ -49,8 +51,27 @@ function options() {
     case:format, excluded:[...excluded]}
 }
 function visible() { return rows.filter(r => !changed || r.new !== r.name) }
+const nameOrder = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'})
+const sortModes = [
+  {direction:0, order:'none', icon:'sort', next:'按原名称升序排列'},
+  {direction:1, order:'ascending', icon:'up', next:'按原名称降序排列'},
+  {direction:-1, order:'descending', icon:'down', next:'恢复默认顺序'}
+]
+let sortIndex = 0
+$('sortName').onclick = () => {
+  sortIndex = (sortIndex + 1) % sortModes.length
+  const button = $('sortName'), mode = sortModes[sortIndex]
+  button.parentElement.setAttribute('aria-sort',mode.order)
+  button.replaceChildren(icon(mode.icon))
+  button.title = mode.next
+  button.setAttribute('aria-label',mode.next)
+  render()
+  document.querySelector('.scroll').scrollTop = 0
+}
 function render() {
   const list = visible(), active = rows.filter(r => r.active)
+  const {direction} = sortModes[sortIndex]
+  if (direction) list.sort((a,b) => direction * nameOrder.compare(a.name,b.name))
   const errors = active.filter(r => r.error)
   const selected = list.filter(r => r.selected).length
   $('select').checked = selected > 0 && selected === list.length
@@ -161,6 +182,7 @@ async function browse(stack = []) {
 }
 function useDirectory(folder) {
   path = folder
+  $('openCurrent').hidden = !path
   $('path').textContent = $('path').title = path
   excluded.clear()
   rows = []
@@ -216,6 +238,21 @@ function standalonePicker(sdk) {
     },{target,features}).catch(error => finish(null,error))
   })
 }
+
+async function openFolder(folder) {
+  closeMenus()
+  try {
+    const sdk = await picker
+    if (!sdk?.openFileManager || sdk.isStandaloneWeb) {
+      toast('请在飞牛桌面或客户端内打开文件管理器')
+      return
+    }
+    await sdk.openFileManager(folder)
+  } catch {
+    toast('无法打开目录，请检查目录是否存在及访问权限')
+  }
+}
+$('openCurrent').onclick = () => openFolder(path)
 
 async function chooseDirectory() {
   document.querySelector('main').inert = document.querySelector('header').inert = true
@@ -279,9 +316,19 @@ async function toggleMenu(kind) {
     }
     add(list,'small',directory ? '最近应用的目录' : '最近搜索')
     for (const {value} of records.slice(0,10)) {
-      const button = add(list,'button',value)
+      const row = directory ? add(list,'div') : list
+      const button = add(row,'button',value)
       button.type = 'button'
       button.onclick = () => reuse(kind,value)
+      if (directory) {
+        row.className = 'directory-row'
+        const open = add(row,'button')
+        open.className = 'open-folder'
+        open.title = '在飞牛文件管理器中打开 ' + value
+        open.setAttribute('aria-label',open.title)
+        open.append(icon('external'))
+        open.onclick = () => openFolder(value)
+      }
     }
   } catch(e) {if (current === menuVersion) list.textContent = e.message}
 }
