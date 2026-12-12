@@ -24,7 +24,7 @@
 
 ## 2. 安装与使用
 
-使用 fnOS 1.2.0401 或以上版本和应用中心的 Python 3.12。通过应用中心手动安装 `BatchRename.fpk`。管理员在应用设置中授予待处理目录的读写权限后，重启应用以更新授权目录列表。首次使用建议选择测试目录。
+要求 fnOS 1.2.0401 或以上版本。应用直接使用系统自带的 `/usr/bin/python3`，无需从应用中心另装 Python。通过应用中心手动安装 `BatchRename.fpk`。点击「选择目录」，在飞牛官方弹窗中选择文件夹并确认授权。独立浏览器需允许本站弹出授权窗口。授权成功后自动预览，无需重启。首次使用建议选择测试目录。
 
 从桌面打开批量重命名，选择目录，输入搜索及替换内容。检查预览后点击「应用」。默认不递归，选中「包含子文件夹中的项目」后会遍历可读子目录。文件夹改名会改变其中所有项目的路径。应用成功后规则自动清空，可立即撤回，也可从「历史记录」展开自己的批次撤回。
 
@@ -35,7 +35,9 @@
 
 ## 3. 实现与验证
 
-运行时只使用 Python 标准库和 Linux 系统接口。前端位于 `app/www`，服务位于 `app/server`。服务只监听统一网关 Unix Socket，使用 `X-Trim-Userid` 区分用户。文件操作范围取自 `TRIM_DATA_ACCESSIBLE_PATHS`，再通过 [用户 ACL 接口](https://developer.fnnas.com/api/authorization/file-acl) 检查权限。历史按 UID 隔离，存放在 `TRIM_PKGVAR/history.db`。
+后端只使用 Python 标准库和 Linux 系统接口。前端位于 `app/www`，服务位于 `app/server`。服务只监听统一网关 Unix Socket，使用 `X-Trim-Userid` 区分用户。前端随包提供 `@trimjs/web-app` v0.4.2，宿主内调用 `pickUserFile`，独立浏览器通过 `openAppAuth` 和同源回调完成授权。SDK 不可用时，内置目录浏览器列出已有授权。
+
+后端按当前 UID 调用 [用户个人授权接口](https://developer.fnnas.com/api/authorization/user-access/) 查询目录，并兼容管理员配置的 `TRIM_DATA_ACCESSIBLE_PATHS`。应用和撤回时均重新校验授权范围，再通过 [用户 ACL 接口](https://developer.fnnas.com/api/authorization/file-acl) 检查权限。历史按 UID 隔离，存放在 `TRIM_PKGVAR/history.db`。
 
 执行前重新生成预览并比对摘要。使用同目录临时名称和 Linux renameat2 的 RENAME_NOREPLACE 支持互换名称并防止覆盖。运行时错误会尝试逆序回滚。批量操作不具备断电原子性。如遇强制中断，重启后请查看「需人工检查」批次中的原名、新名和临时名称，核对实际文件后再继续。历史记录不备份文件内容。
 

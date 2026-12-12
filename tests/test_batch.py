@@ -20,6 +20,9 @@ class BatchTests(unittest.TestCase):
         env = patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS=tmp.name)
         env.start()
         self.addCleanup(env.stop)
+        api = patch.object(server, 'trim_api', return_value={'paths': []})
+        self.api = api.start()
+        self.addCleanup(api.stop)
         self.denied = set()
 
     def acl(self, paths):
@@ -119,3 +122,26 @@ class BatchTests(unittest.TestCase):
             self.apply(search='a', replace='b')
         self.assertEqual(sorted(os.listdir(self.root)), ['a1', 'a2'])
         self.assertEqual(self.call('history')[0]['status'], '已回滚')
+
+    @patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS='')
+    def test_personal_grant_and_revocation(self):
+        (self.root/'a').touch()
+        self.api.return_value = {'paths': [str(self.root)]}
+        options = dict(search='a', replace='b')
+        digest = self.call('preview', options=options)['digest']
+        self.api.assert_called_once_with('trim.file.getUserAccessibleFolders', uid=1)
+        self.api.return_value = {'paths': []}
+        with self.assertRaises(PermissionError):
+            self.call('apply', options=options, digest=digest)
+        self.api.return_value = [str(self.root)]
+        batch = self.apply(**options)
+        self.api.return_value = {'paths': ['/', str(self.root) + '-other']}
+        with self.assertRaises(PermissionError):
+            self.call('undo', id=batch)
+        self.assertTrue((self.root/'b').exists())
+
+    def test_picker_fallback(self):
+        self.api.side_effect = PermissionError
+        self.assertEqual(self.call('roots'), [str(self.root)])
+        with self.assertRaises(PermissionError):
+            self.call('preview', path='/outside', options={})

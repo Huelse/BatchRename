@@ -1,6 +1,5 @@
 #!/bin/bash
 set -u
-export PATH=/var/apps/python312/target/bin:$PATH
 pidfile="$TRIM_PKGVAR/app.pid"
 sock="$TRIM_APPDEST/app.sock"
 script="$TRIM_APPDEST/server/server.py"
@@ -14,7 +13,7 @@ case "$1" in
         running && exit 0
         umask 077
         unlink "$sock" 2>/dev/null || true
-        python3 -B "$script" >> "$TRIM_PKGVAR/app.log" 2>&1 &
+        /usr/bin/python3 -B "$script" >> "$TRIM_PKGVAR/app.log" 2>&1 &
         echo "$!" > "$pidfile"
         for i in {1..50}; do
             sleep .1
@@ -22,7 +21,7 @@ case "$1" in
             [[ -S "$sock" ]] && exit 0
         done
         running && kill "$pid"
-        echo '启动失败，请检查 Python 3.12、目录权限及 app.log' > "$TRIM_TEMP_LOGFILE"
+        echo '启动失败，请检查 系统 Python 3、目录权限及 app.log' > "$TRIM_TEMP_LOGFILE"
         exit 1 ;;
     stop)
         if running; then

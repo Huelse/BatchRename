@@ -18,23 +18,45 @@ APP = Path(__file__).resolve().parents[1]
 PREFIX = '/app/BatchRename'
 
 
+def trim_api(method, **params):
+    data = dict(reqId=uuid.uuid4().hex, req=method, appName='BatchRename', data=params)
+    with closing(http.client.HTTPConnection('localhost')) as conn:
+        conn.sock = socket.socket(socket.AF_UNIX)
+        conn.sock.settimeout(5)
+        conn.sock.connect('/var/run/trim_open_gateway_apiscope.socket')
+        conn.request('POST', '/api/v1/trimapp', json.dumps(data), {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + os.environ['TRIM_API_TOKEN']})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise PermissionError
+        payload = json.load(response)
+        if payload.get('code') != 0:
+            raise PermissionError
+        return payload.get('data')
+
+
 def check_acl(uid, paths):
     result = {}
     for i in range(0, len(paths), 200):
-        data = dict(reqId=uuid.uuid4().hex, req='trim.file.checkUserACL',
-                    appName='BatchRename', data=dict(uid=uid, path=paths[i:i + 200]))
-        with closing(http.client.HTTPConnection('localhost')) as conn:
-            conn.sock = socket.socket(socket.AF_UNIX)
-            conn.sock.settimeout(5)
-            conn.sock.connect('/var/run/trim_open_gateway_apiscope.socket')
-            conn.request('POST', '/api/v1/trimapp', json.dumps(data), {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + os.environ['TRIM_API_TOKEN']})
-            response = json.load(conn.getresponse())
-            if response.get('code') != 0:
-                raise PermissionError
-            result.update((item['path'], item) for item in response['data'])
+        entries = trim_api('trim.file.checkUserACL', uid=uid, path=paths[i:i + 200])
+        result.update((item['path'], item) for item in entries)
     return result
+
+
+def user_roots(uid):
+    data = trim_api('trim.file.getUserAccessibleFolders', uid=uid)
+    paths = data.get('paths') if isinstance(data, dict) else data
+    if not isinstance(paths, list):
+        return []
+    roots = []
+    for entry in paths:
+        path = entry.get('path') if isinstance(entry, dict) else entry
+        if isinstance(path, str) and path.startswith('/') and not path.startswith('//') and '..' not in path.split('/'):
+            path = os.path.normpath(path)
+            if path != '/':
+                roots.append(path)
+    return roots
 
 
 def database(path):
@@ -50,6 +72,11 @@ def dispatch(db, uid, action, data, acl):
     roots = [os.path.normpath(p) for p in os.getenv('TRIM_DATA_ACCESSIBLE_PATHS', '').split(':')
              if p.startswith('/') and os.path.normpath(p) != '/']
     if action == 'roots':
+        try:
+            roots = list(dict.fromkeys(roots + user_roots(uid)))
+        except (OSError, http.client.HTTPException):
+            if not roots:
+                raise
         rights = acl(roots)
         return [p for p in roots if rights.get(p, {}).get('readable')]
     if action == 'history':
@@ -67,7 +94,14 @@ def dispatch(db, uid, action, data, acl):
         path, changes = record
     else:
         path = data['path']
-    if not any(path == root or path.startswith(root + '/') for root in roots) or os.path.normpath(path) != path:
+
+    def authorized(folders):
+        return any(path == root or path.startswith(root + '/') for root in folders)
+
+    if os.path.normpath(path) != path or not path.startswith('/') or path.startswith('//'):
+        raise PermissionError
+    # Re-read personal grants for each operation, including undo after revocation.
+    if not authorized(roots) and not authorized(user_roots(uid)):
         raise PermissionError
     if not acl([path]).get(path, {}).get('readable'):
         raise PermissionError
@@ -103,6 +137,11 @@ class Handler(BaseHTTPRequestHandler):
     def address_string(self):
         return 'gateway'
 
+    def log_request(self, code='-', size='-'):
+        # Callback query parameters contain the authorization state and user path.
+        route = getattr(self, 'path', '').partition('?')[0]
+        self.log_message('%s %s %s', self.command, route, code)
+
     def respond(self, data, status=200, mime='application/json'):
         content = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
@@ -114,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self.path.split('?')[0]
-        for name in ('index.html', 'style.css', 'app.js', 'logo.png'):
+        for name in ('index.html', 'style.css', 'app.js', 'logo.png', 'auth-callback.html', 'vendor/trim-web-app.js'):
             if route == PREFIX + '/' + name or (name == 'index.html' and route in (PREFIX, PREFIX + '/')):
                 return self.respond((APP / 'www' / name).read_bytes(), mime=mimetypes.guess_type(name)[0])
         self.send_error(404)
