@@ -17,15 +17,21 @@ def directory(path):
     if not path.startswith('/') or '..' in path.split('/'):
         raise ValueError('无效目录')
     flags = os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open('/', flags)
+    # An authorized descendant may be reachable through search-only ancestors.
+    parts = Path(path).parts
+    fd = os.open('/', flags | os.O_PATH)
     try:
-        for part in Path(path).parts[1:]:
-            child = os.open(part, flags, dir_fd=fd)
+        for part in parts[1:-1]:
+            child = os.open(part, flags | os.O_PATH, dir_fd=fd)
             os.close(fd)
             fd = child
-        yield fd
+        target = os.open(parts[-1], flags, dir_fd=fd)
     finally:
         os.close(fd)
+    try:
+        yield target
+    finally:
+        os.close(target)
 
 
 def identity(fd, name):

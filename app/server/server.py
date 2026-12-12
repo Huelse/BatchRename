@@ -29,10 +29,10 @@ def trim_api(method, **params):
             'Authorization': 'Bearer ' + os.environ['TRIM_API_TOKEN']})
         response = conn.getresponse()
         if response.status != 200:
-            raise PermissionError
+            raise PermissionError(f'飞牛接口 {method} 请求失败（HTTP {response.status}）')
         payload = json.load(response)
         if payload.get('code') != 0:
-            raise PermissionError
+            raise PermissionError(f"飞牛接口 {method} 返回错误码 {payload.get('code')}")
         return payload.get('data')
 
 
@@ -40,13 +40,19 @@ def check_acl(uid, paths):
     result = {}
     for i in range(0, len(paths), 200):
         entries = trim_api('trim.file.checkUserACL', uid=uid, path=paths[i:i + 200])
-        result.update((item['path'], item) for item in entries)
+        if isinstance(entries, dict):
+            entries = entries.get('result')
+        if not isinstance(entries, list):
+            raise PermissionError('飞牛未返回有效的文件权限列表')
+        for item in entries:
+            if isinstance(item, dict) and isinstance(item.get('path'), str):
+                result[item['path'].rstrip('/') or '/'] = item
     return result
 
 
 def user_roots(uid):
     data = trim_api('trim.file.getUserAccessibleFolders', uid=uid)
-    paths = data.get('paths') if isinstance(data, dict) else data
+    paths = data.get('paths', data.get('result')) if isinstance(data, dict) else data
     if not isinstance(paths, list):
         return []
     roots = []
@@ -99,12 +105,12 @@ def dispatch(db, uid, action, data, acl):
         return any(path == root or path.startswith(root + '/') for root in folders)
 
     if os.path.normpath(path) != path or not path.startswith('/') or path.startswith('//'):
-        raise PermissionError
+        raise PermissionError('目录路径无效，请重新选择')
     # Re-read personal grants for each operation, including undo after revocation.
     if not authorized(roots) and not authorized(user_roots(uid)):
-        raise PermissionError
+        raise PermissionError('飞牛授权列表中没有该目录，请确认授权后刷新')
     if not acl([path]).get(path, {}).get('readable'):
-        raise PermissionError
+        raise PermissionError('当前用户没有该目录的读取权限')
     if action == 'undo':
         return execute(db, uid, path, json.loads(changes), acl, data['id'])
     if action == 'folders':
@@ -170,8 +176,15 @@ class Handler(BaseHTTPRequestHandler):
             user = int(uid)
             result = dispatch(self.server.db, user, self.path.split('/')[-1], data,
                               lambda paths: check_acl(user, paths))
-        except PermissionError:
-            return self.respond(dict(error='权限不足，请检查用户权限和应用目录授权'), 403)
+        except PermissionError as exc:
+            if exc.errno is not None:
+                if self.path.endswith(('/preview', '/folders')):
+                    message = '应用无法读取所选目录，请检查应用的目录读取权限'
+                else:
+                    message = '文件系统拒绝访问，请检查应用的目录权限'
+            else:
+                message = str(exc) or '当前用户没有操作权限，请检查文件和目录权限'
+            return self.respond(dict(error=message), 403)
         except FileExistsError:
             return self.respond(dict(error='目标已存在，已停止操作'), 409)
         except TimeoutError:

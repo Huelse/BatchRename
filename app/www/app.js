@@ -4,8 +4,8 @@ const icons = {
   folder:'M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7zm0 2h20',
   file:'M5 2h9l5 5v15H5z M14 2v6h5M9 13h6M9 17h4',
   down:'M6 9l6 6 6-6', arrow:'M4 12h16m-6-6 6 6-6 6',
-  refresh:'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
-  history:'M3 11a9 9 0 1 1 1 6M3 5v6h6m3-4v6l4 2',
+  refresh:'M21 9a9 9 0 0 0-15.36-3.36L3 9m0-6v6h6M3 15a9 9 0 0 0 15.36 3.36L21 15m0 6v-6h-6',
+  history:'M3 12a9 9 0 1 1 2.64 6.36M3 5v7h7M12 7v5l3 2',
   undo:'M9 5l-6 6 6 6M4 11h10q7 0 7 8'
 }
 function icon(name) {

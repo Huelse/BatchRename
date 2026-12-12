@@ -145,3 +145,38 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(self.call('roots'), [str(self.root)])
         with self.assertRaises(PermissionError):
             self.call('preview', path='/outside', options={})
+
+    @patch.dict(os.environ, TRIM_DATA_ACCESSIBLE_PATHS='')
+    def test_picker_through_search_only_ancestors(self):
+        parent = self.root / 'vol4/1000/Temp'
+        target = parent / '115'
+        target.mkdir(parents=True)
+        (target / 'a.txt').write_text('content')
+        self.api.return_value = {'paths': [str(target)]}
+        parent.chmod(0o111)
+        self.addCleanup(parent.chmod, 0o700)
+        options = dict(search='a', replace='b')
+        result = self.call('preview', path=str(target), options=options)
+        self.assertEqual([row['name'] for row in result['rows']], ['a.txt'])
+        batch = self.call('apply', path=str(target), options=options, digest=result['digest'])
+        self.assertTrue((target / 'b.txt').exists())
+        self.call('undo', id=batch['id'])
+        self.assertEqual((target / 'a.txt').read_text(), 'content')
+        with self.assertRaises(PermissionError):
+            self.call('preview', path=str(parent), options={})
+
+    def test_intermediate_symlink_is_rejected(self):
+        (self.root / 'actual/child').mkdir(parents=True)
+        (self.root / 'link').symlink_to(self.root / 'actual')
+        with self.assertRaises(NotADirectoryError):
+            self.call('preview', path=str(self.root / 'link/child'), options={})
+
+    def test_acl_response_shapes(self):
+        path = str(self.root)
+        entries = [{'path': path + '/', 'readable': False}]
+        for response in (entries, {'result': entries}):
+            self.api.return_value = response
+            self.assertFalse(server.check_acl(1, [path])[path]['readable'])
+        self.api.return_value = {}
+        with self.assertRaises(PermissionError):
+            server.check_acl(1, [path])
