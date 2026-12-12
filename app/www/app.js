@@ -22,10 +22,10 @@ function add(parent, tag, text = '') {
   parent.append(node)
   return node
 }
-async function api(action, data = {}) {
+async function api(action, data = {}, signal) {
   const res = await fetch('api/' + action, {
     method:'POST', headers:{'Content-Type':'application/json','X-BatchRename':'1'},
-    body:JSON.stringify(data)
+    body:JSON.stringify(data), signal
   })
   const result = await res.json()
   if (!res.ok) throw Error(result.error)
@@ -112,31 +112,50 @@ function selectRows(list, checked) {
   list.forEach(r => checked ? excluded.delete(r.path) : excluded.add(r.path))
   refresh(0)
 }
-function refresh(delay = 180) {
+// The server handles one request at a time. Keep only the latest pending preview.
+let previewRunning = false, pendingPreview, previewController
+async function runPreview(current) {
+  if (current !== version || busy || !path) return
+  if (previewRunning) {
+    pendingPreview = current
+    return
+  }
+  previewRunning = true
+  previewController = new AbortController()
+  try {
+    const request = {path,options:options()}
+    const result = await api('preview', request, previewController.signal)
+    if (current !== version) return
+    snapshot = {...request,digest:result.digest}
+    rows = result.rows
+    warn()
+    render()
+  } catch(e) {
+    if (current !== version) return
+    rows = []
+    render()
+    warn(e.message)
+  } finally {
+    previewRunning = false
+    previewController = null
+    if (pendingPreview) {
+      const next = pendingPreview
+      pendingPreview = null
+      runPreview(next)
+    }
+  }
+}
+function refresh(delay = rows.length >= 2000 ? 350 : 180) {
   const current = ++version
   clearTimeout(timer)
+  pendingPreview = null
   snapshot = null
   $('apply').disabled = true
   $('hint').hidden = !form.elements.regex.checked
   document.querySelectorAll('[data-case]').forEach(b => b.setAttribute('aria-pressed',b.dataset.case === format))
   if (!path || busy) return
   $('stats').textContent = '正在预览…'
-  timer = setTimeout(async () => {
-    const request = {path,options:options()}
-    try {
-      const result = await api('preview', request)
-      if (current !== version) return
-      snapshot = {...request,digest:result.digest}
-      rows = result.rows
-      warn()
-      render()
-    } catch(e) {
-      if (current !== version) return
-      rows = []
-      render()
-      warn(e.message)
-    }
-  }, delay)
+  timer = setTimeout(() => runPreview(current), delay)
 }
 form.oninput = () => refresh()
 form.onsubmit = e => e.preventDefault()
@@ -181,6 +200,7 @@ async function browse(stack = []) {
   } catch(e) {content.textContent = e.message}
 }
 function useDirectory(folder) {
+  previewController?.abort()
   path = folder
   $('openCurrent').hidden = !path
   $('path').textContent = $('path').title = path
@@ -366,6 +386,10 @@ async function mutate(action, request) {
   if (busy || !request) return
   modal.close()
   busy = true
+  version++
+  clearTimeout(timer)
+  pendingPreview = null
+  previewController?.abort()
   document.querySelector('main').inert = document.querySelector('header').inert = true
   $('stats').textContent = '正在处理…'
   try {
@@ -397,6 +421,32 @@ function switchHistory(kind) {
   $('filter').placeholder = placeholders[kind]
   historyPage()
 }
+async function loadChanges(detail, record, offset = 0) {
+  const version = historyVersion
+  const status = add(detail,'p','正在读取…')
+  try {
+    const {changes,more} = await api('history-detail',{id:record.id,offset})
+    if (version !== historyVersion || !detail.isConnected) return
+    status.remove()
+    for (const change of changes) {
+      const item = add(detail,'p',change.path.slice(record.root.length+1)+' → '+change.new)
+      if (change.temporary) add(item,'small','临时名称 '+change.temporary)
+    }
+    if (more) {
+      const button = add(detail,'button','加载更多明细')
+      button.onclick = () => {
+        button.remove()
+        loadChanges(detail,record,offset + changes.length)
+      }
+    }
+  } catch(e) {
+    status.textContent = e.message
+    add(status,'button','重试').onclick = () => {
+      status.remove()
+      loadChanges(detail,record,offset)
+    }
+  }
+}
 function historyRow(record, kind, offset) {
   const row = add(content,'div')
   row.className = 'history-row'
@@ -405,12 +455,13 @@ function historyRow(record, kind, offset) {
   actions.className = 'actions'
   if (kind === 'rename') {
     const detail = add(row,'details')
-    const summary = add(detail,'summary',time+' · '+record.changes.length+' 项 · '+record.status)
+    const summary = add(detail,'summary',time+' · '+record.count+' 项 · '+record.status)
     summary.prepend(icon('down'))
     add(detail,'small',record.root)
-    for (const change of record.changes) {
-      const item = add(detail,'p',change.path.slice(record.root.length+1)+' → '+change.new)
-      if (record.needsReview) add(item,'small','临时名称 '+change.temporary)
+    detail.ontoggle = () => {
+      if (!detail.open) return
+      detail.ontoggle = null
+      loadChanges(detail,record)
     }
     if (record.canUndo) {
       const button = add(actions,'button','撤回该批次')

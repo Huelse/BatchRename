@@ -71,7 +71,7 @@ def history_items(db, uid, kind, query, offset, limit):
         return [dict(id=i, value=v, stamp=t) for i, v, t in records]
 
     records = db.execute("""
-        SELECT id, stamp, root, changes, status FROM rename_batch
+        SELECT id, stamp, root, json_array_length(changes), status FROM rename_batch
         WHERE uid=:uid AND (
             :query='' OR instr(casefold(root), :query) OR instr(status_label(status), :query)
             OR EXISTS (
@@ -82,9 +82,29 @@ def history_items(db, uid, kind, query, offset, limit):
         )
         ORDER BY id DESC LIMIT :limit OFFSET :offset
     """, params)
-    return [dict(id=i, stamp=t, root=root, changes=json.loads(changes), status=STATUS_LABELS[status],
+    return [dict(id=i, stamp=t, root=root, count=count, status=STATUS_LABELS[status],
                  canUndo=status == BatchStatus.COMPLETED, needsReview=status == BatchStatus.NEEDS_REVIEW)
-            for i, t, root, changes, status in records]
+            for i, t, root, count, status in records]
+
+
+def history_detail(db, uid, batch, offset, limit=100):
+    record = db.execute('SELECT status FROM rename_batch WHERE uid=? AND id=?',
+                        (uid, batch)).fetchone()
+    if not record:
+        raise ValueError('记录不存在')
+    entries = db.execute("""
+        SELECT json_extract(item.value, '$.path'), json_extract(item.value, '$.new'),
+               json_extract(item.value, '$.temporary')
+        FROM rename_batch AS b, json_each(b.changes) AS item
+        WHERE b.uid=? AND b.id=? LIMIT ? OFFSET ?
+    """, (uid, batch, limit + 1, offset)).fetchall()
+    changes = []
+    for path, new, temporary in entries[:limit]:
+        change = dict(path=path, new=new)
+        if record[0] == BatchStatus.NEEDS_REVIEW:
+            change['temporary'] = temporary
+        changes.append(change)
+    return dict(changes=changes, more=len(entries) > limit)
 
 
 def delete_history(db, uid, kind, item_id):

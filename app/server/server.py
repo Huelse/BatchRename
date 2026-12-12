@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from socketserver import UnixStreamServer
 
-from history import HistoryKind, database, delete_history, get_batch, history_items
+from history import HistoryKind, database, delete_history, get_batch, history_detail, history_items
 from engine import directory, execute, name_valid, preview
 
 APP = Path(__file__).resolve().parents[1]
@@ -67,6 +67,18 @@ def user_roots(uid):
 
 
 def dispatch(db, uid, action, data, acl):
+    if not isinstance(data, dict):
+        raise ValueError('请求内容必须是对象')
+    if action in ('history', 'history-detail'):
+        offset = data.get('offset', 0)
+        if type(offset) is not int or not 0 <= offset < 2**63:
+            raise ValueError('无效的分页位置')
+    if action in ('undo', 'delete-history', 'history-detail'):
+        item_id = data.get('id')
+        if type(item_id) is not int or not 0 < item_id < 2**63:
+            raise ValueError('无效的记录编号')
+    if action == 'history-detail':
+        return history_detail(db, uid, item_id, offset)
     roots = [os.path.normpath(p) for p in os.getenv('TRIM_DATA_ACCESSIBLE_PATHS', '').split(':')
              if p.startswith('/') and os.path.normpath(p) != '/']
     if action == 'roots':
@@ -83,16 +95,22 @@ def dispatch(db, uid, action, data, acl):
         except (KeyError, TypeError):
             raise ValueError('无效的历史类型') from None
         if action == 'history':
-            offset = max(0, int(data.get('offset', 0)))
             paged = data.get('paged', False)
-            items = history_items(db, uid, kind, data.get('query', ''), offset, 21 if paged else 20)
+            query = data.get('query', '')
+            if not isinstance(query, str) or not name_valid(query) or type(paged) is not bool:
+                raise ValueError('无效的历史查询参数')
+            items = history_items(db, uid, kind, query, offset, 21 if paged else 20)
             return dict(records=items[:20], more=len(items) > 20) if paged else items
         delete_history(db, uid, kind, data.get('id'))
         return {}
     if action == 'undo':
         path, changes = get_batch(db, uid, data.get('id'))
     else:
-        path = data['path']
+        path = data.get('path')
+        if not isinstance(path, str) or not name_valid(path) or '\0' in path:
+            raise ValueError('无效的目录路径')
+        if action == 'apply' and not isinstance(data.get('digest'), str):
+            raise ValueError('缺少预览摘要')
 
     def authorized(folders):
         return any(path == root or path.startswith(root + '/') for root in folders)
@@ -102,7 +120,8 @@ def dispatch(db, uid, action, data, acl):
     # Re-read personal grants for each operation, including undo after revocation.
     if not authorized(roots) and not authorized(user_roots(uid)):
         raise PermissionError('飞牛授权列表中没有该目录，请确认授权后刷新')
-    if not acl([path]).get(path, {}).get('readable'):
+    root_access = acl([path]).get(path, {})
+    if not root_access.get('readable'):
         raise PermissionError('当前用户没有该目录的读取权限')
     if action == 'undo':
         return execute(db, uid, path, changes, acl, data['id'])
@@ -117,7 +136,7 @@ def dispatch(db, uid, action, data, acl):
         raise ValueError('未知请求')
     signal.alarm(20)
     try:
-        result = preview(path, data['options'], acl)
+        result = preview(path, data.get('options'), acl, root_access)
     finally:
         signal.alarm(0)
     if action == 'preview':
@@ -142,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         self.log_message('%s %s %s', self.command, route, code)
 
     def respond(self, data, status=200, mime='application/json'):
-        content = data if isinstance(data, bytes) else json.dumps(data).encode()
+        content = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
@@ -162,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         if not uid.isdecimal() or self.headers.get('X-BatchRename') != '1' or not self.path.startswith(PREFIX + '/api/'):
             return self.respond(dict(error='需要通过飞牛网关登录'), 403)
         try:
-            size = int(self.headers['Content-Length'])
+            size = int(self.headers.get('Content-Length', '0'))
             if not 0 < size <= 8388608:
                 raise ValueError('请求过大')
             data = json.loads(self.rfile.read(size))

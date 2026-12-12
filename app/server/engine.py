@@ -1,8 +1,10 @@
 import ctypes
 import hashlib
 import json
+import logging
 import os
 import re
+import sqlite3
 import stat
 import time
 import uuid
@@ -37,20 +39,48 @@ def directory(path):
 
 
 def identity(fd, name):
-    s = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    return file_identity(os.stat(name, dir_fd=fd, follow_symlinks=False))
+
+
+def file_identity(s):
     if not (stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode)):
         raise ValueError('不支持链接或特殊文件')
     return [s.st_dev, s.st_ino, s.st_mtime_ns if stat.S_ISREG(s.st_mode) else None]
 
 
-def rule(options):
+def validate_options(options):
+    if not isinstance(options, dict):
+        raise ValueError('重命名选项必须是对象')
+    for key in ('regex', 'sensitive', 'first', 'recursive', 'number'):
+        if key in options and type(options[key]) is not bool:
+            raise ValueError('无效的开关选项')
+    if (options.get('scope', 'full') not in ('full', 'base', 'ext')
+            or options.get('type', 'both') not in ('both', 'files', 'folders')
+            or options.get('case', '') not in ('', 'lower', 'upper', 'title', 'sentence')):
+        raise ValueError('无效的重命名范围或大小写选项')
+    excluded = options.get('excluded', [])
+    if not isinstance(excluded, list) or not all(isinstance(v, str) for v in excluded):
+        raise ValueError('无效的排除列表')
     search = options.get('search', '')
-    regex = options.get('regex')
-    pattern = re.compile(search if regex else re.escape(search),
-                         0 if options.get('sensitive') else re.I)
     replacement = options.get('replace', '')
+    if not isinstance(search, str) or not isinstance(replacement, str):
+        raise ValueError('搜索和替换内容必须是文本')
     if len(search) > 1024 or len(replacement.encode()) > 1024:
         raise ValueError('搜索或替换内容过长')
+    if not name_valid(search):
+        raise ValueError('搜索内容编码无效')
+
+
+def rule(options):
+    validate_options(options)
+    search = options.get('search', '')
+    replacement = options.get('replace', '')
+    regex = options.get('regex')
+    try:
+        pattern = re.compile(search if regex else re.escape(search),
+                             0 if options.get('sensitive') else re.I)
+    except (OverflowError, RecursionError) as exc:
+        raise ValueError('正则表达式过于复杂') from exc
     scope = options.get('scope', 'full')
     case = options.get('case', '')
     convert = {'lower': str.lower, 'upper': str.upper, 'title': str.title,
@@ -98,48 +128,80 @@ def name_valid(path):
     return True
 
 
-def preview(path, options, acl):
+MAX_PREVIEW_BYTES = 16 * 1024 * 1024
+
+
+def scan_groups(parents, acl):
+    # Batch small sibling directories while preserving depth-first numbering.
+    pending, paths = [], []
+    for parent, access in parents:
+        occupied, entries = set(), []
+        with directory(parent) as fd, os.scandir(fd) as listing:
+            for entry in listing:
+                name = entry.name
+                occupied.add(name)
+                if not name_valid(name):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                folder = stat.S_ISDIR(info.st_mode)
+                if folder or stat.S_ISREG(info.st_mode):
+                    full = os.path.join(parent, name)
+                    entries.append((name, full, folder, file_identity(info)))
+                    paths.append(full)
+        if entries:
+            entries.sort(key=lambda item: (item[0].casefold(), item[0]))
+            pending.append((access, occupied, entries))
+        if len(paths) >= 200:
+            rights = acl(paths)
+            for group in pending:
+                yield (*group, rights)
+            pending, paths = [], []
+    if paths:
+        rights = acl(paths)
+        for group in pending:
+            yield (*group, rights)
+
+
+def preview(path, options, acl, root_access=None):
     rename = rule(options)
+    if root_access is None:
+        root_access = acl([path]).get(path, {})
+    if not root_access.get('readable'):
+        raise PermissionError
     rows = []
     excluded = set(options.get('excluded', []))
     number = 1
+    digest = hashlib.sha256()
+    size = 128  # JSON envelope and digest
 
-    def scan(parent):
-        nonlocal number
-        if not acl([parent]).get(parent, {}).get('readable'):
-            raise PermissionError
-        with directory(parent) as fd:
-            names = sorted(os.listdir(fd), key=lambda n: (n.casefold(), n))
-            occupied = set(names)
-            entries = []
-            for name in names:
-                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-                if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
-                    entries.append((os.path.join(parent, name), stat.S_ISDIR(mode)))
-            rights = acl([parent] + [p for p, _ in entries])
+    def scan(parents):
+        nonlocal number, size
+        for parent_access, occupied, entries, rights in scan_groups(parents, acl):
             local, children = [], []
-            for full, folder in entries:
+            for name, full, folder, ident in entries:
                 access = rights.get(full, {})
-                if not access.get('readable') or not name_valid(full):
+                if not access.get('readable'):
                     continue
                 if folder and options.get('recursive'):
-                    children.append(full)
+                    children.append((full, access))
                 if options.get('type') == ('files' if folder else 'folders'):
                     continue
-                name = os.path.basename(full)
                 selected = full not in excluded
                 new = rename(name, folder, number)
                 active = selected and new != name
                 error = ''
+                too_long = len(new.encode()) > 255
+                if too_long:
+                    new = new[:255] + '…'
                 if active:
                     number += 1
-                    if new in ('', '.', '..') or '/' in new or '\0' in new or len(new.encode()) > 255:
+                    if new in ('', '.', '..') or '/' in new or '\0' in new or too_long:
                         error = '名称无效或过长'
-                    elif not (rights.get(parent, {}).get('writable') and access.get('deletable')):
+                    elif not (parent_access.get('writable') and access.get('deletable')):
                         error = '没有重命名权限'
-                local.append(dict(path=full, name=name, new=new, folder=folder,
-                                  active=active, selected=selected, error=error,
-                                  identity=identity(fd, name)))
+                row = dict(path=full, name=name, new=new, folder=folder,
+                           active=active, selected=selected, error=error, identity=ident)
+                local.append(row)
             targets = Counter(r['new'] for r in local if r['active'])
             moving = {r['name'] for r in local if r['active']}
             stationary = occupied - moving
@@ -148,13 +210,17 @@ def preview(path, options, acl):
                 if row['active'] and not row['error']:
                     if targets[dest] > 1 or dest in stationary:
                         row['error'] = '目标名称冲突'
+                encoded = json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode()
+                size += len(encoded) + 1
+                if size > MAX_PREVIEW_BYTES:
+                    raise ValueError('预览超过 16 MiB，请缩小目录范围')
+                digest.update(encoded)
             rows.extend(local)
-        for child in children:
-            scan(child)
+            if children:
+                scan(children)
 
-    scan(path)
-    digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
-    return dict(rows=rows, digest=digest)
+    scan([(path, root_access)])
+    return dict(rows=rows, digest=digest.hexdigest())
 
 
 # Linux RENAME_NOREPLACE also protects against a target created after preview.
@@ -221,6 +287,10 @@ def execute(db, uid, root, rows, acl, undo_id=None, search=None):
     finally:
         with db:
             set_status(db, uid, batch, status)
-            if undo_id is None and status == BatchStatus.COMPLETED:
+    if undo_id is None:
+        try:
+            with db:
                 remember(db, uid, stamp, root, search)
+        except sqlite3.Error:
+            logging.exception('批次 %s 已完成，最近使用记录保存失败', batch)
     return dict(id=batch, count=len(rows))

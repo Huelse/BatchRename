@@ -255,3 +255,96 @@ class BatchTests(unittest.TestCase):
         self.api.return_value = {}
         with self.assertRaises(PermissionError):
             server.check_acl(1, [path])
+
+    def test_recent_failure_preserves_undo(self):
+        (self.root/'a').touch()
+        self.db.execute("""CREATE TRIGGER fail_search BEFORE INSERT ON recent_item
+                         WHEN NEW.kind=2 BEGIN SELECT RAISE(ABORT,'failed'); END""")
+        with self.assertLogs(level='ERROR'):
+            batch = self.apply(search='a', replace='b')
+        self.assertTrue((self.root/'b').exists())
+        self.assertTrue(self.call('history')[0]['canUndo'])
+        self.assertEqual(self.call('history', kind='directory'), [])
+        self.call('undo', id=batch)
+        self.assertTrue((self.root/'a').exists())
+
+    def test_preview_limits(self):
+        name = 'a'*200
+        (self.root/name).touch()
+        options = dict(search='a', replace='b'*1024)
+        for excluded in [[], [str(self.root/name)]]:
+            row = self.call('preview', options=dict(options, excluded=excluded))['rows'][0]
+            self.assertLessEqual(len(row['new']), 256)
+            self.assertEqual(bool(row['error']), not excluded)
+        with self.assertRaises(ValueError):
+            self.apply(**options)
+        with patch.object(engine, 'MAX_PREVIEW_BYTES', 200), self.assertRaisesRegex(ValueError, '预览超过'):
+            self.call('preview', options={})
+        self.assertTrue((self.root/name).exists())
+
+    def test_invalid_input(self):
+        for options in [None, [], {'type': 'dir'}, {'scope': []}, {'case': {}},
+                        {'recursive': 1}, {'search': 3}, {'replace': None},
+                        {'excluded': [1]}, {'regex': True, 'search': '(' * 1025}]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.call('preview', options=options)
+        for params in [{'offset': -1}, {'offset': 2**64}, {'query': None}, {'paged': 1}]:
+            with self.assertRaises(ValueError):
+                self.call('history', **params)
+        with self.assertRaises(ValueError):
+            self.call('preview', path=None)
+        with self.assertRaises(ValueError):
+            self.call('apply', options={})
+
+    def test_history_details(self):
+        for i in range(101):
+            (self.root/f'a{i:03}').touch()
+        batch = self.apply(search='a', replace='b')
+        record = self.call('history')[0]
+        self.assertEqual(record['count'], 101)
+        self.assertNotIn('changes', record)
+        with self.assertRaises(ValueError):
+            self.call('history-detail', uid=2, id=batch)
+        first = self.call('history-detail', id=batch)
+        self.assertTrue(first['more'])
+        self.assertEqual(len(first['changes']), 100)
+        self.assertEqual(first['changes'][0], dict(path=str(self.root/'a000'), new='b000'))
+        last = self.call('history-detail', id=batch, offset=100)
+        self.assertFalse(last['more'])
+        self.assertEqual(last['changes'], [dict(path=str(self.root/'a100'), new='b100')])
+        self.db.execute('UPDATE rename_batch SET status=?', (BatchStatus.NEEDS_REVIEW,))
+        self.assertIn('temporary', self.call('history-detail', id=batch)['changes'][0])
+
+    def test_recursive_acl_batching(self):
+        for i in range(100):
+            (self.root/f'd{i:02}').mkdir()
+        options = dict(recursive=True, type='files', number=True)
+        with patch.object(self, 'acl', wraps=self.acl) as acl:
+            self.call('preview', options=options)
+            self.assertEqual(acl.call_count, 2)
+        (self.root/'d00/nested').mkdir()
+        for name in ('d00/z', 'd00/nested/x', 'd01/a', 'd02/b'):
+            (self.root/name).touch()
+        original = self.acl
+        def permissions(paths):
+            rights = original(paths)
+            rights.pop(str(self.root/'d02'), None)
+            return rights
+        with patch.object(self, 'acl', side_effect=permissions) as acl:
+            rows = self.call('preview', options=options)['rows']
+            self.assertEqual(acl.call_count, 4)
+            self.assertEqual([r['new'] for r in rows], ['z (1)', 'x (2)', 'a (3)'])
+            self.assertNotIn(str(self.root/'d02/b'), [p for call in acl.call_args_list for p in call.args[0]])
+
+    def test_execution_rechecks_acl(self):
+        (self.root/'a').touch()
+        options = dict(search='a', replace='b')
+        digest = self.call('preview', options=options)['digest']
+        original = self.acl
+        def revoked(paths):
+            if str(self.root) in paths and str(self.root/'a') in paths:
+                return {}
+            return original(paths)
+        with patch.object(self, 'acl', side_effect=revoked), self.assertRaises(PermissionError):
+            self.call('apply', options=options, digest=digest)
+        self.assertTrue((self.root/'a').exists())
