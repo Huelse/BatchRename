@@ -7,6 +7,9 @@ button,header,.line,footer,label:has(input[type=checkbox]),.cases,.tabs,summary{
 button{justify-content:center;cursor:pointer;white-space:nowrap}
 button:hover:not(:disabled),summary:hover,tbody tr:hover{background:var(--soft)}
 button:disabled{opacity:.48;cursor:default}
+button[aria-busy=true]:disabled{opacity:.72;cursor:progress}
+button[aria-busy=true]::before{content:"";width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
 button.primary{background:var(--blue);color:white;border:0;padding-inline:24px}
 button.primary:hover:not(:disabled){background:var(--blue);filter:brightness(.92)}
 header{height:70px;padding:0 22px;gap:12px;border-bottom:1px solid var(--line);background:var(--panel)}

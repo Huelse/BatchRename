@@ -43,6 +43,11 @@ function toast(message) {
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => $('toast').hidden = true, 3500)
 }
+function setLoading(button, loading) {
+  if (!button) return
+  button.disabled = loading
+  button.setAttribute('aria-busy', String(loading))
+}
 function options() {
   const f = form.elements
   return {search:f.search.value, replace:f.replace.value, regex:f.regex.checked,
@@ -382,16 +387,18 @@ document.addEventListener('keydown',e => {
 })
 
 
-async function mutate(action, request) {
+async function mutate(action, request, button, after) {
   if (busy || !request) return
-  modal.close()
+  if (action === 'apply') modal.close()
   busy = true
   version++
   clearTimeout(timer)
   pendingPreview = null
   previewController?.abort()
   document.querySelector('main').inert = document.querySelector('header').inert = true
-  $('stats').textContent = '正在处理…'
+  modal.inert = true
+  setLoading(button,true)
+  $('stats').textContent = action === 'apply' ? '正在应用…' : '正在撤回…'
   try {
     const result = await api(action, request)
     last = action === 'apply' ? result.id : null
@@ -402,14 +409,18 @@ async function mutate(action, request) {
   finally {
     busy = false
     document.querySelector('main').inert = document.querySelector('header').inert = false
+    modal.inert = false
+    setLoading(button,false)
+    if (after) after()
     refresh(0)
   }
 }
-$('apply').onclick = () => mutate('apply',snapshot)
-function undo(id) {
-  if (confirm('确定撤回此批次？文件被修改或原名称已占用时将停止。')) mutate('undo',{id})
+$('apply').onclick = () => mutate('apply',snapshot,$('apply'))
+function undo(id, button, after) {
+  if (busy || !id) return
+  if (confirm('确定撤回此批次？文件被修改或原名称已占用时将停止。')) mutate('undo',{id},button,after)
 }
-$('undo').onclick = () => undo(last)
+$('undo').onclick = () => undo(last,$('undo'))
 let historyKind, historyVersion = 0, filterTimer
 const placeholders = {rename:'搜索目录、原名称、新名称或状态', directory:'搜索目录路径', search:'搜索历史内容'}
 function switchHistory(kind) {
@@ -466,7 +477,9 @@ function historyRow(record, kind, offset) {
     if (record.canUndo) {
       const button = add(actions,'button','撤回该批次')
       button.prepend(icon('undo'))
-      button.onclick = () => undo(record.id)
+      button.onclick = () => undo(record.id,button,() => {
+        if (!$('historyTools').hidden && historyKind === 'rename') historyPage(offset)
+      })
     }
   } else {
     const button = add(row,'button',record.value)
@@ -531,5 +544,6 @@ modal.onclose = () => {
   modal.classList.remove('history')
   $('historyTools').hidden = true
 }
+modal.oncancel = e => { if (busy) e.preventDefault() }
 render()
 refresh()

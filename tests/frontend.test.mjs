@@ -11,7 +11,7 @@ function app() {
   const nodes = new Map(), requests = [], timers = new Set()
   function element(tag) {
     return {
-      tag, children:[], isConnected:true, classList:{add() {}}, setAttribute() {},
+      tag, children:[], isConnected:true, attrs:{}, classList:{add() {}}, setAttribute(key, value) {this.attrs[key] = value},
       append(...children) { this.children.push(...children) },
       prepend(child) { this.children.unshift(child) },
       replaceChildren(...children) { this.children = children },
@@ -30,6 +30,7 @@ function app() {
       getElementById:lookup, querySelector:lookup, querySelectorAll:() => [],
       createElement:element, createDocumentFragment:element, addEventListener() {}
     },
+    confirm:() => true,
     AbortController,
     setTimeout(fn, delay) {
       if (delay < 10000) timers.add(fn)
@@ -93,4 +94,53 @@ test('history loads details on first expansion and requests the next page on dem
   requests[2].respond({changes:[{path:'/root/z',new:'x',temporary:'tmp'}],more:false})
   await setImmediate()
   assert.equal(detail.children.at(-1).children[0].textContent,'临时名称 tmp')
+})
+
+test('pending apply disables its button and ignores repeated clicks', async () => {
+  const {lookup, requests, tick, context} = app()
+  context.useDirectory('/root')
+  tick()
+  requests[0].respond({rows:[{name:'a',new:'b',path:'/root/a',active:true}],digest:'d'})
+  await setImmediate()
+  assert.equal(lookup('apply').disabled,false)
+  lookup('apply').onclick()
+  assert.equal(requests.length,2)
+  assert.equal(requests[1].url,'api/apply')
+  assert.equal(lookup('apply').disabled,true)
+  assert.equal(lookup('apply').attrs['aria-busy'],'true')
+  lookup('apply').onclick()
+  assert.equal(requests.length,2)
+  requests[1].respond({id:3,count:1})
+  await setImmediate()
+  assert.equal(lookup('apply').attrs['aria-busy'],'false')
+  tick()
+  requests[2].respond({rows:[{name:'a',new:'b',path:'/root/a',active:true}],digest:'d'})
+  await setImmediate()
+  assert.equal(lookup('apply').disabled,false)
+  assert.equal(requests.length,3)
+})
+
+test('pending history undo stays in the dialog, disables its button and refreshes the list after responding', async () => {
+  const {lookup, requests} = app()
+  lookup('history').onclick()
+  requests[0].respond({records:[{id:7, root:'/root', count:2, stamp:0, status:'已完成', canUndo:true}]})
+  await setImmediate()
+  const actions = lookup('content').children[0].children.find(n => n.tag === 'div')
+  const undoButton = actions.children.find(n => n.tag === 'button')
+  assert.equal(undoButton.textContent,'撤回该批次')
+  undoButton.onclick()
+  assert.equal(requests.length,2)
+  assert.equal(requests[1].url,'api/undo')
+  assert.deepEqual(requests[1].data,{id:7})
+  assert.equal(undoButton.disabled,true)
+  assert.equal(undoButton.attrs['aria-busy'],'true')
+  undoButton.onclick()
+  assert.equal(requests.length,2)
+  requests[1].respond({id:7,count:2})
+  await setImmediate()
+  assert.equal(undoButton.attrs['aria-busy'],'false')
+  assert.equal(requests[2].url,'api/history')
+  requests[2].respond({records:[{id:7, root:'/root', count:2, stamp:0, status:'已撤回', canUndo:false}]})
+  await setImmediate()
+  assert.equal(lookup('content').children[0].children.find(n => n.tag === 'div').children.some(n => n.textContent === '撤回该批次'),false)
 })
